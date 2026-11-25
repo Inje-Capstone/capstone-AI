@@ -189,11 +189,19 @@ SWING_K_SPELLINGS = ("스윙 선진", "스프링 섬지", "스프링 선든",
                      # '신삼진'(스윙 삼진)을 '신성진!'·'신상진.'으로(2025 플레이오프 2차전
                      # 3회말 손아섭,
                      # 5회초 류지혁) — 받아쓰기 전체에서 이 두 말은 삼진 콜에만 나왔다
-                     "신성진", "신상진")
+                     "신성진", "신상진",
+                     # 'n구 삼진'을 'n구 선진'으로, '스윙 삼진'을 '스윙 3집'으로(2025 플레이오프
+                     # 4차전 4회초 하주석 '3구 선진!', 4회말 박병호 '스윙 3집') — 받아쓰기 전체
+                     # (2026-11-25)에서 '선진' 7번은 모두 삼진 콜이었다. 숫자를 붙인 꼴만 — '야구
+                     # 선진국'의 '구 선진'은 안 받는다
+                     *(f"{n}구 선진" for n in range(10)), "스윙 3집")
 # 받아쓰기(Whisper)가 숫자로 적는 말 — '삼진'을 '3진'으로(2026-11-07 하이라이트 실측: "4타자 연속
 # 3진"). '3진루' 같은 말은 해설에 없다. '스윙 섬진', '고의사고를 해 주는 거죠'(준플레이오프 2차전)
 _ASR_WORDS = {"삼진": ("3진", "섬진", *STRIKEOUT_CALLS, *SWING_K_SPELLINGS),
               "고의사구": ("고의사고",), "태그업": ("탭업",),
+              # '낫아웃'을 '랏아웃'으로(2025 플레이오프 4차전 8회초 노시환 '랏아웃 상태로
+              # 태그하면서')
+              "낫아웃": ("랏아웃",),
               # 받아쓰기가 '몸에 맞는 공'을 '못 맞는 공'으로, '선제 투런'을 '선자 투럼'으로 적었다
               # (와일드카드 1차전 7회초 사구, 1회말 오스틴 홈런)
               # '몸을 맞는 공'(2025 플레이오프 2차전 5회초 강민호 사구)
@@ -472,7 +480,8 @@ def judge_transition(
         # 창 밖일 수 있다(준플레이오프 1차전: 적시타 해설 630초, 새 상태 652초)
         # 직전 상태가 마지막으로 보인 뒤에 시작한 조각만, 폭투·포일·실책 득점이면 아니다(독립 리뷰)
         told = [c for c in cues if talk_from < c.t <= tr.t]
-        not_hit = _speech(told, *SF_WORDS) or _speech(told, "폭투", "포일", "실책")
+        not_hit = (_speech(told, *SF_WORDS) or _speech(told, *NOT_HIT_WORDS)
+                   or _outfield_catch(told))
         hit = None if not_hit else _hit_said(told)
         if hit:
             return make("result", "reach", 0.5, [hit, first_seen], merged=True)
@@ -667,9 +676,10 @@ def judge_transition(
             if body and tr.before.balls + thrown <= 3:
                 return make("result", "hbp", 0.5, [body, no_play])
     if tr.outs_made == 1 and tr.before.strikes == 2:
-        dts = _strike_three_miss(near) or _speech(near, "낫아웃", "낫 아웃")
-        if dts and dts_possible(tr.before):  # 낫아웃 상황이었지만 1루에서 아웃
-            return make("call", "dropped_third_strike", 0.5, [dts], out=True)
+        miss = _strike_three_miss(near)
+        dts = _speech(near, "낫아웃", "낫 아웃")
+        if (miss or dts) and dts_possible(tr.before):  # 낫아웃 상황이었지만 1루에서 아웃
+            return make("call", "dropped_third_strike", 0.5, [miss, dts], out=True)
         # 공이 맞아 나갔으면 삼진이 아니다 — 해설의 '삼진'은 앞 타자 말일 수 있다
         # 점수판 삼진 표시가 이 전이 안에 떴으면 그것을 먼저 근거로 — 해설의 '삼진' 한 마디는 삼진
         # 하나만 설명해(_judge_spending_words) 표시로 충분한 삼진이 말을 쓰면 다음 삼진이 말을 못
@@ -713,8 +723,18 @@ def judge_transition(
         mid_pa = tr.before.strikes >= 1  # 회상('삼진 여섯 개째')을 덜 받게 — 독립 리뷰
         # 직전 상태가 보인 순간에 시작한 조각은 그 뒤의 말이다(2025 플레이오프 2차전 5회초: 상태
         # 500.0초 0-0, '신상진' 조각 500.0초 — 하이라이트가 카운트를 건너뛰고 2-2 삼진)
-        k = _speech([c for c in near if c.t >= tr.before.t
-                     or (mid_pa and tr.before.t - c.t < ASR_LEAD)], "삼진")
+        in_window = [c for c in near if c.t >= tr.before.t
+                     or (mid_pa and tr.before.t - c.t < ASR_LEAD)]
+        # 해설이 낫아웃이라 했다 — 3스트라이크를 포수가 놓쳐 태그·1루 송구로 아웃이다(2025
+        # 플레이오프 4차전 8회초 노시환 '낫아웃 상태로 태그하면서', 직전 판독이 1-1이라
+        # 2스트라이크를 못 봄). '삼진'과 같은 조각에 함께 나오므로 삼진보다 먼저 본다.
+        # 스윙이나 포수 놓침 단서가 함께 있어야 — 앞 타자 해설 누수·회상 멘트를 막는다(독립 리뷰).
+        # 1루가 비었거나 2아웃일 때만(5.09(a)(3))
+        miss = _strike_three_miss(near)
+        dts = _speech(in_window, "낫아웃", "낫 아웃")
+        if dts and (swung or miss) and dts_possible(tr.before) and not _has(near, "contact"):
+            return make("call", "dropped_third_strike", 0.5, [dts, swung, miss], out=True)
+        k = _speech(in_window, "삼진")
         if swung and k and not _has(near, "contact"):
             return make("result", "strikeout", 0.5, [k, swung])
     # 직전 상태가 보이기 전의 다이빙은 앞 플레이(다시보기)다 — 외야 다이빙 캐치 다시보기가 다음
@@ -746,8 +766,14 @@ HIT_WORDS = ("안타", "적시타", "2루타", "3루타", "투베이스", "쓰�
 # '내야를 관통합니다'·'1·2간을 꿰뚫습니다' — 받아쓰기 전체(2026-11-23)에서 7번 모두 안타 묘사였다.
 # '노림수를 꿰뚫은'·'시리즈를 관통하는' 같은 보통 말과 안 겹치게 내야·n·n간 말이 앞에 올 때만
 # (받아쓰기 변형 '내안'·'내열'·'1, 2강'). '다리 사이를 관통·빠져나가'는 실책이라 안 받는다
-# (독립 리뷰)
-HIT_THROUGH = re.compile(r"(?:간|강|내야|내안|내열)[을를]?\s*(?:관통|꿰뚫)")
+# (독립 리뷰). '우중간을 완벽하게 갈라놨습니다'도 안타 묘사다(2025 플레이오프 4차전 1회초 적시타·
+# 6회말 3루타, 받아쓰기 '5중간·오중간') — '승패를 갈라놓습니다'·'5강을 갈라놓는'·'갈라놓나 싶었는데
+# 잡았습니다'는 야구 갭 표현과 실현 어미로 거른다(독립 리뷰)
+HIT_THROUGH = re.compile(
+    r"(?:간|강|내야|내안|내열)[을를]?\s*(?:(?:완벽하게|완전히)\s*)?(?:관통|꿰뚫)"
+    r"|(?:(?:[좌우오5]중|중|[123유][,·\s]*[23유])[간강]|내야|내안|내열)[을를]?\s*"
+    r"(?:(?:완벽하게|완전히)\s*)?갈라(?:놓[았습]|놨|냅|냈|집|졌|지[고며])"
+)
 
 
 # 주자가 뛰었다는 말 — '도루' 낱말 없이 도루를 전한다(2025 플레이오프 3차전 4회초 '달리고. 던지지
@@ -764,6 +790,8 @@ RUNNER_GO = re.compile(STEAL_RUN.pattern + r"|주자[가는]?\s*[뜁뜹]니다")
 # 낱말이라 _speech 호출에 바로 적지 않는다 — 규칙 카탈로그(scripts/build_rules_catalog.py)가
 # '알아듣는 말'로 센다
 NOT_STEAL_RUN = ("견제", "악송구", "실책", "뒤로 빠", "공이 빠")
+# 1사 득점 적시타 분기에서 안타가 아닌 득점 말을 거르는 낱말 — 규칙 카탈로그 오염 방지
+NOT_HIT_WORDS = ("폭투", "포일", "실책", "태그업")
 
 
 def _steal_said(cues: Sequence[Cue]) -> Optional[Cue]:

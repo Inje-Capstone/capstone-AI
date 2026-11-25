@@ -2853,3 +2853,101 @@ def test_hit_before_skipped_half_innings_ignores_the_view_of_the_pitch_that_made
            _view(20, "no_play")]
     (j,) = [j for j in judge(late, hit) if j.transition is not None]
     assert j.code == "reach"
+
+
+def test_count_cleared_before_the_runner_scores_is_not_the_before_state():
+    """2025 플레이오프 4차전 1회초 1사 1루 — 97.3초 문현빈 적시타('5중간 완전히 갈라놨습니다… 득점')
+    뒤 점수판이 104초에 카운트만 0-0으로 지웠고(주자·점수 그대로), 아웃 둘을 건너뛰고 1회말 1-0.
+    그 판독이 직전 상태가 되어 타구 화면이 직전 상태 앞이 됐다('아웃'). 카운트만 지운 판독은 2사가
+    아니어도 뺀다. '중간을 갈라놨습니다'는 안타 묘사, '승패를 갈라놓습니다'는 아니다."""
+    on1 = (True, False, False)
+    reads = twice(R(92, inning=1, outs=1, balls=2, bases=on1),
+                  R(104, inning=1, outs=1, bases=on1),
+                  R(128, inning=1, half="bot", outs=2, balls=3, strikes=2, away=1))
+    assert [r.t for r in fold_cleared(stabilize(reads))] == [92.0, 128.0]
+    play = [Cue(97.3, "swing", "[관절] 타자가 배트를 휘두름"), Cue(97.3, "pitch_seen", ""),
+            _view(97.8, "in_play")]
+    hit = Cue(100, "speech",
+              "5중간 완전히 갈라놨습니다. 리바라토 3루 돕니다. 선취 득점 한화입니다.")
+    assert [j.code for j in judge(reads, play + [hit]) if j.transition is not None] == ["reach"]
+    other = Cue(100, "speech", "이 한 방이 경기의 승패를 갈라놓습니다. 득점 한화입니다.")
+    assert [j.code for j in judge(reads, play + [other]) if j.transition is not None] == ["out"]
+
+
+def test_misheard_strikeout_calls_with_a_pitch_number():
+    """2025 플레이오프 4차전 — 받아쓰기가 '3구 삼진!'을 '3구 선진!'으로(4회초 하주석, 직전 판독
+    0-1), '스윙 삼진'을 '스윙 3집'으로(4회말 박병호 3아웃) 적었다. 숫자를 붙인 꼴만 — '야구
+    선진국'의 '구 선진'은 삼진이 아니다."""
+    on1 = (True, False, False)
+    before = R(285, inning=4, outs=1, strikes=1, bases=on1)
+    after = R(296, inning=4, outs=2, balls=1, strikes=2, bases=on1)
+    pitch = [Cue(291.4, "swing", "[관절] 타자가 배트를 휘두름"), Cue(291.4, "pitch_seen", ""),
+             _view(292.0, "no_play")]
+    said = Cue(290, "speech", "3구 선진! 스트라이크가 들어오면 그것을 컨택하는 타이밍이")
+    assert one(before, after, pitch + [said]).code == "strikeout"
+    plain = Cue(290, "speech", "한국 야구 선진화 이야기를 하자면")
+    assert one(before, after, pitch + [plain]).code == "out"
+    two = R(365, inning=4, half="bot", outs=2, balls=2, strikes=2, bases=(False, True, False))
+    nxt = R(381, inning=5, balls=1, strikes=1)
+    call = Cue(370, "speech", "스윙 3집 이렇게 이닝은 마무리되고 있습니다")
+    assert one(two, nxt, [call]).code == "strikeout"
+
+
+def test_dropped_third_strike_said_when_two_strikes_were_not_read():
+    """2025 플레이오프 4차전 8회초 노시환 — 직전 판독 1-1, 헛스윙 뒤 '낫아웃 상태로 태그하면서'
+    (받아쓰기 '랏아웃'), 아웃 하나. 2스트라이크를 못 봤어도 해설이 낫아웃이라 하면 낫아웃 아웃이다.
+    1루에 주자가 있고 2아웃 전이면 낫아웃이 될 수 없어 그대로 아웃."""
+    pitch = [Cue(906.7, "swing", "[관절] 타자가 배트를 휘두름"), Cue(906.7, "pitch_seen", ""),
+             _view(909.1, "no_play")]
+    said = Cue(910, "speech", "랏아웃 상태로 태그하면서. 태그 걸리면서")
+    j = one(R(904, inning=8, balls=1, strikes=1), R(913, inning=8, outs=1, balls=2), pitch + [said])
+    assert (j.code, j.detail["out"]) == ("dropped_third_strike", True)
+    on1 = (True, False, False)
+    j = one(R(904, inning=8, balls=1, strikes=1, bases=on1),
+            R(913, inning=8, outs=1, balls=2, bases=on1), pitch + [said])
+    assert j.code == "out"
+    # '삼진'과 '낫아웃'이 한 조각에 함께 나와도 낫아웃이 삼진보다 우선한다(독립 리뷰)
+    both = Cue(910, "speech", "헛스윙 삼진! 낫아웃 상태로 태그하면서 아웃!")
+    j = one(R(904, inning=8, balls=1, strikes=1), R(913, inning=8, outs=1, balls=2), pitch + [both])
+    assert (j.code, j.detail["out"]) == ("dropped_third_strike", True)
+    # 스윙·포수 놓침 단서가 없으면 해설 회상이나 앞 타자 누수만으로 낫아웃이 되지 않는다(독립 리뷰)
+    recall = [Cue(105, "pitch_seen", ""), _view(106, "no_play"),
+              Cue(104, "speech", "앞 타석에서 낫아웃 삼진을 당했던 타자인데요")]
+    assert one(R(100, strikes=1), R(110, outs=1), recall).code == "out"
+    leak_reads = twice(R(80, balls=1, strikes=2), R(95, outs=1),
+                       R(100, outs=1, strikes=1), R(110, outs=2))
+    leak_cues = [Cue(90, "catcher_miss", ""), Cue(92, "speech", "낫아웃 상태로 태그 아웃입니다"),
+                 Cue(105, "pitch_seen", ""), _view(106, "no_play")]
+    assert [j.code for j in judge(leak_reads, leak_cues) if j.transition] == [
+        "dropped_third_strike", "out"]
+
+
+def test_fold_cleared_strips_stale_count_after_completed_pa():
+    """점수판이 아웃·주자를 먼저 올리고 앞 타석 카운트가 잠깐 남았다가 0-0으로 지워질 때
+    fold_cleared가 잔재 카운트를 0-0으로 비운다 — 안 비우면 다음 타자의 도루가 출루로, 초구
+    사구·아웃이 볼넷·삼진으로 번진다(독립 리뷰)."""
+    on1 = (True, False, False)
+    on2 = (False, True, False)
+    steal_reads = twice(R(0, outs=1, balls=3, strikes=2),
+                        R(10, outs=1, balls=3, strikes=2, bases=on1),
+                        R(12, outs=1, bases=on1), R(22, outs=1, bases=on2))
+    steal_cues = [Cue(18, "slide", ""), Cue(19, "speech", "2루 도루 성공")]
+    assert [j.code for j in judge(steal_reads, steal_cues) if j.transition] == ["walk", "steal"]
+    hbp_reads = twice(R(0, balls=3, strikes=1), R(10, outs=1, balls=3, strikes=1),
+                      R(12, outs=1), R(22, outs=1, bases=on1))
+    hbp_cues = [Cue(18, "pitch_seen", ""), _view(19, "no_play")]
+    assert [j.code for j in judge(hbp_reads, hbp_cues) if j.transition] == ["out", "hbp"]
+
+
+def test_hit_through_rejects_non_gap_and_caught_fly():
+    """'5강을 갈라놓는'·'우중간을 갈라놓나 싶었는데 잡았습니다'는 1사 득점 적시타가 아니다
+    (독립 리뷰)."""
+    on3 = (False, False, True)
+    reads = twice(R(92, inning=1, outs=1, balls=2, bases=on3),
+                  R(128, inning=1, half="bot", away=1))
+    play = [Cue(97.3, "pitch_seen", ""), _view(97.8, "in_play")]
+    s1 = Cue(100, "speech", "유격수 땅볼, 3루 주자 홈으로 들어옵니다. 올 시즌 5강을 갈라놓는 타점.")
+    s2 = Cue(100, "speech",
+             "우중간을 완전히 갈라놓나 싶었는데 중견수가 쫓아가서 잡았습니다! 3루 주자 홈으로!")
+    assert [j.code for j in judge(reads, play + [s1]) if j.transition] == ["out"]
+    assert [j.code for j in judge(reads, play + [s2]) if j.transition] == ["out"]
