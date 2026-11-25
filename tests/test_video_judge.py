@@ -2951,3 +2951,54 @@ def test_hit_through_rejects_non_gap_and_caught_fly():
              "우중간을 완전히 갈라놓나 싶었는데 중견수가 쫓아가서 잡았습니다! 3루 주자 홈으로!")
     assert [j.code for j in judge(reads, play + [s1]) if j.transition] == ["out"]
     assert [j.code for j in judge(reads, play + [s2]) if j.transition] == ["out"]
+
+
+def test_back_to_back_walk_then_hbp_keeps_both_in_order():
+    """연속 4사구(3볼 볼넷 직후 다음 타자 사구)에서 뒤 타자의 '사구'·'몸에 맞는 공' 말이
+    앞 타자 3볼 볼넷을 사구로 덮어쓰고 연쇄로 뒤 타자를 볼넷으로 바꾸는 버그 회귀 테스트
+    (조정용·PO 2차전·준PO 1차전·KS 1차전 실측)."""
+    on1 = (True, False, False)
+    on12 = (True, True, False)
+    full = (True, True, True)
+    reads = twice(R(572, inning=5, half="bot", outs=2, balls=3, strikes=1, bases=on1),
+                  R(579, inning=5, half="bot", outs=2, bases=on12),
+                  R(588, inning=5, half="bot", outs=2, bases=full))
+    cues = [
+        Cue(570, "speech", "3:1의 볼카운트입니다. 볼넷이에요."),
+        Cue(576.2, "no_swing", "[관절] 타자가 공을 그냥 보냄"),
+        Cue(576.2, "pitch_seen", ""),
+        _view(578.6, "no_play"),
+        Cue(580, "speech", "초구에 맞았습니다. 연속 4사구."),
+        Cue(583.1, "pitch_seen", ""),
+        _view(586.1, "no_play"),
+    ]
+    got = [j for j in judge_checked(reads, cues) if j.transition is not None]
+    assert [(j.code, j.detail["check"]) for j in got] == [
+        ("walk", "confirmed"), ("hbp", "confirmed")]
+    # 같은 조각에 볼넷과 사구 말이 함께 나오거나 볼넷 말 없이 사구 말만 있으면 3볼 사구로 유지
+    reads_hbp = twice(R(100, balls=3, strikes=1), R(110, bases=on1))
+    same_seg = [Cue(105, "speech", "볼넷 위기에서 몸에 맞는 공이 나왔습니다!"),
+                _view(106, "no_play")]
+    assert [j.code for j in judge_checked(reads_hbp, same_seg) if j.transition] == ["hbp"]
+    only_hbp = [Cue(105, "speech", "몸에 맞는 공으로 출루합니다."), _view(106, "no_play")]
+    assert [j.code for j in judge_checked(reads_hbp, only_hbp) if j.transition] == ["hbp"]
+    # 앞 타석의 오래된 볼넷 말(tr.before.t - ASR_LEAD 이전)은 현 타석 3볼 사구를 가리지 않는다
+    old_walk = [Cue(85, "speech", "앞 타자가 볼넷으로 나갔습니다."),
+                Cue(105, "speech", "몸에 맞는 공입니다."), _view(106, "no_play")]
+    assert [j.code for j in judge_checked(reads_hbp, old_walk) if j.transition] == ["hbp"]
+    # 투구 전 볼넷 경고 멘트·앞 타자 볼넷 코멘트 뒤에 투구 안의 실제 3볼 사구는 hbp 유지(독립 리뷰)
+    warn_cues = [Cue(101, "speech", "볼넷을 주면 안 되거든요"), _view(106, "no_play"),
+                 Cue(108, "speech", "아, 몸에 맞는 공입니다!")]
+    assert [j.code for j in judge_checked(reads_hbp, warn_cues) if j.transition] == ["hbp"]
+    # 앞쪽 오래된 볼넷 말이 near에 남아 있어도 이 타석 범위의 볼넷 말을 가리지 않는다(독립 리뷰)
+    reads_wide = twice(R(112, balls=3, strikes=2), R(120, bases=on1))
+    cues_wide = [Cue(100, "speech", "앞 이닝에도 볼넷이 있었죠"),
+                 Cue(113, "speech", "풀카운트 볼넷으로 걸어나갑니다"),
+                 _view(118, "no_play"),
+                 Cue(126, "speech", "다음 타자 초구 몸에 맞는 공입니다")]
+    assert [j.code for j in judge_checked(reads_wide, cues_wide) if j.transition] == ["walk"]
+    # _merge_split으로 병합된 전이는 _check_play가 v로 통째 치환해 아웃·주자 변화를 잃지 않는다
+    dp_reads = [R(90, outs=0, bases=on1, strikes=2), R(100, outs=1, bases=on1), R(112, outs=2)]
+    dp_cues = [_view(97, "no_play"), Cue(98, "speech", "앞 타자 삼진에 이어 병살입니다")]
+    dp_got = [j for j in judge_checked(dp_reads, dp_cues, min_repeat=1) if j.transition]
+    assert len(dp_got) == 1 and dp_got[0].transition.outs_made == 2
