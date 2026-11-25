@@ -116,14 +116,30 @@ def count_cleared(a: Reading, b: Reading) -> bool:
 
 
 def fold_cleared(stable: Sequence[Reading]) -> list[Reading]:
-    """3아웃 뒤 카운트만 지운 판독(third_out_cleared)을 뺀 상태 열 — 전이를 판정할 때 쓴다.
+    """카운트만 지운 판독(count_cleared)을 뺀 상태 열 — 전이를 판정할 때 쓴다.
 
     그 판독은 플레이가 아니고(아웃·주자·득점이 그대로), 직전 상태로 쓰면 3아웃 전이의 볼카운트가
     0-0이 되어 2스트라이크 삼진을 못 가린다. 빼면 그 판독을 안 읽었을 때와 같은 전이가 된다.
+    2사(third_out_cleared)만이 아니다 — 한 타석이 끝났는데 아웃·주자·득점이 다 그대로인 상태는
+    없다. 점수판이 카운트를 먼저 지우고 주자·점수를 뒤에 올린 것이다(2025 플레이오프 4차전 1회초
+    1사 1루 문현빈 적시타: 0-0 판독이 직전 상태가 되어 그 앞 타구 화면을 못 봤다).
+    단, 직전 상태가 앞 타석의 아웃·주자·득점을 먼저 올리고 카운트만 남겨 둔 것이라면(같은 반
+    이닝에서 타자가 끝났는데 카운트가 직전과 같음) 그 카운트는 앞 타석 잔재이므로 0-0으로 지운다
+    — 안 지우면 다음 타자의 도루가 출루로, 초구 사구·아웃이 볼넷·삼진으로 번진다(독립 리뷰).
     """
     out: list[Reading] = []
     for r in stable:
-        if out and third_out_cleared(out[-1], r):
+        if out and count_cleared(out[-1], r):
+            if len(out) >= 2:
+                p, a = out[-2], out[-1]
+                pa_done = (
+                    _half_order(a) == _half_order(p)
+                    and (a.balls, a.strikes) == (p.balls, p.strikes)
+                    and (a.outs > p.outs
+                         or a.runners() + (a.away - p.away) + (a.home - p.home) > p.runners())
+                )
+                if pa_done:
+                    out[-1] = replace(a, balls=0, strikes=0)
             continue
         out.append(r)
     return out
