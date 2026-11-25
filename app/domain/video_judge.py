@@ -467,29 +467,54 @@ def judge_transition(
     if first_seen is None:
         # 점수판이 늦게 바뀌어(주자가 홈을 밟을 때까지) 타구 뒤에도 직전 상태가 다시 읽혔다 — 직전
         # 상태가 보인 동안의 마지막 투구가 맞아 나갔고 그 뒤 새 상태까지 다른 투구가 없으면 그
-        # 투구다
-        # (2025 플레이오프 2차전 3회초 1사 2·3루 김영웅 2타점 적시타 뒤 아웃 둘). 말은 그 투구를
-        # 덮는 조각부터
+        # 투구다(2025 플레이오프 2차전 3회초 1사 2·3루 김영웅 2타점 적시타 뒤 아웃 둘).
+        # 직전 상태가 타석 도중 카운트(0-0 아님)라면 타구 직후(BOARD_LAG_SEC 안)에 처음 읽힌
+        # 경우도 같은 타구다(2025 준PO 6회말 무사 1·2루 디아즈 적시타 — 0-0 새 타석은 제외).
+        # 말은 그 투구를 덮는 조각부터
+        mid_count = (tr.before.balls, tr.before.strikes) != (0, 0)
+        lo = tr.before.t - BOARD_LAG_SEC if mid_count else tr.before.t
         last = max((c for c in cues if c.kind in (IN_PLAY, NO_PLAY, VIEW_UNKNOWN)
-                    and tr.before.t < c.t <= seen), key=lambda c: c.t, default=None)
+                    and lo < c.t <= seen), key=lambda c: c.t, default=None)
         # 그 뒤 다른 투구 순간이 있으면(파울 뒤 결정구의 화면 단서만 빠짐) 아니다(독립 리뷰)
         if (last is not None and last.kind == IN_PLAY and seen - last.t <= BOARD_LAG_SEC
                 and not any(c.kind == PITCH_SEEN and last.t < c.t <= tr.t for c in cues)):
             first_seen, talk_from = last, last.t - ASR_LEAD
-    if (tr.half_change and tr.before.outs == 1 and first_seen is not None
+    piece = _piece_sec(cues)
+    next_view = (min((c.t for c in cues if c.kind in (IN_PLAY, NO_PLAY, VIEW_UNKNOWN)
+                      and first_seen.t < c.t <= tr.t), default=tr.t)
+                 if first_seen is not None else tr.t)
+    if (tr.half_change and tr.before.outs in (0, 1) and first_seen is not None
             and first_seen.kind == IN_PLAY and _scored_before_third_out(tr, skipped=True)):
-        # 직전 상태가 보인 때부터 새 상태가 보인 때까지의 말 — 이닝 사이 화면이 길어 판정 시각 근처
-        # 창 밖일 수 있다(준플레이오프 1차전: 적시타 해설 630초, 새 상태 652초)
-        # 직전 상태가 마지막으로 보인 뒤에 시작한 조각만, 폭투·포일·실책 득점이면 아니다(독립 리뷰)
-        told = [c for c in cues if talk_from < c.t <= tr.t]
-        not_hit = (_speech(told, *SF_WORDS) or _speech(told, *NOT_HIT_WORDS)
-                   or _outfield_catch(told))
+        # 직전 상태가 보인 때부터 다음 투구 화면(또는 새 상태)까지의 말 — 이닝 사이 화면이 길어
+        # 판정 시각 근처 창 밖일 수 있다(준플레이오프 1차전: 적시타 해설 630초, 새 상태 652초).
+        # 새 반 이닝에 주자가 이미 출루(any(a))했으면 새 반 이닝 말 유입을 막기 위해 CAUGHT_SEC로
+        # 상한을 닫고, not_hit은 타구 시점을 덮는 조각까지 확인한다(독립 리뷰)
+        told_end = (min(tr.t, next_view, first_seen.t + CAUGHT_SEC) if any(a)
+                    else min(tr.t, next_view))
+        told = [c for c in cues if talk_from < c.t <= told_end]
+        not_hit_told = [c for c in cues if c.kind == "speech"
+                        and c.t + piece > seen and c.t <= told_end]
+        not_hit = (_speech(not_hit_told, *SF_WORDS) or _speech(not_hit_told, *NOT_HIT_WORDS)
+                   or _speech(not_hit_told, *DP_WORDS) or _outfield_catch(not_hit_told))
         hit = None if not_hit else _hit_said(told)
         if hit:
             return make("result", "reach", 0.5, [hit, first_seen], merged=True)
 
     # 한 플레이로 설명이 안 되면(여러 플레이가 한 전이로 합쳐짐) 종류를 말하지 않는다
     if not one_play(tr):
+        # 같은 반 이닝에서 1·2루 주자만 있고 3루 주자 없이 득점이 나고 아웃 하나가 합쳐졌다
+        # (적시타 + 못 본 아웃) — 3루 주자가 없어 희생플라이·내야 땅볼 1아웃 득점은 불가능하다.
+        # 첫 타석 뒤 다음 투구 화면(next_view) 이전 말만 본다(PO 4차전 7회말 적시타, 독립 리뷰)
+        if (not tr.half_change and tr.outs_made == 1 and tr.runs >= 1 and any(b) and not b[2]
+                and first_seen is not None and first_seen.kind == IN_PLAY):
+            told = [c for c in cues if talk_from < c.t <= next_view]
+            not_hit_told = [c for c in cues if c.kind == "speech"
+                            and c.t + piece > seen and c.t <= next_view]
+            not_hit = (_speech(not_hit_told, *SF_WORDS) or _speech(not_hit_told, *NOT_HIT_WORDS)
+                       or _speech(not_hit_told, *DP_WORDS) or _outfield_catch(not_hit_told))
+            hit = None if not_hit else _hit_said(told)
+            if hit:
+                return make("result", "reach", 0.5, [hit, first_seen], merged=True)
         # 삼진 + 못 본 아웃(한국시리즈 5차전 1회초 '무사 2-2 → 2사', 다음 타자도 2-2) — 보인 투구가
         # 2스트라이크에서 공이 안 맞았고 해설·장면이 삼진이면 그 타석은 삼진이다. 합쳐짐은 그대로
         # 주자가 움직였거나 점수가 났으면 출루가 섞였다 — 그 출루가 보인 투구일 수 있다(독립 리뷰)
@@ -837,8 +862,8 @@ RUNNER_GO = re.compile(STEAL_RUN.pattern + r"|주자[가는]?\s*[뜁뜹]니다")
 # 낱말이라 _speech 호출에 바로 적지 않는다 — 규칙 카탈로그(scripts/build_rules_catalog.py)가
 # '알아듣는 말'로 센다
 NOT_STEAL_RUN = ("견제", "악송구", "실책", "뒤로 빠", "공이 빠")
-# 1사 득점 적시타 분기에서 안타가 아닌 득점 말을 거르는 낱말 — 규칙 카탈로그 오염 방지
-NOT_HIT_WORDS = ("폭투", "포일", "실책", "태그업")
+# 무사·1사 득점 적시타 분기에서 안타가 아닌 득점 말을 거르는 낱말 — 규칙 카탈로그 오염 방지
+NOT_HIT_WORDS = ("폭투", "포일", "실책", "태그업", "번트", "스퀴즈", "악송구", "에러")
 # 3볼 사구에서 투구 전 볼넷 경고·가정 멘트를 볼넷 콜로 보지 않기 위한 제외 낱말(독립 리뷰)
 NOT_WALK_CALL = ("주면", "위기", "조심", "피해")
 
