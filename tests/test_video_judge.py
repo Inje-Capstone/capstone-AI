@@ -3002,3 +3002,67 @@ def test_back_to_back_walk_then_hbp_keeps_both_in_order():
     dp_cues = [_view(97, "no_play"), Cue(98, "speech", "앞 타자 삼진에 이어 병살입니다")]
     dp_got = [j for j in judge_checked(dp_reads, dp_cues, min_repeat=1) if j.transition]
     assert len(dp_got) == 1 and dp_got[0].transition.outs_made == 2
+
+
+def test_two_strike_no_play_is_strikeout_even_when_next_batter_count_is_not_reset():
+    """2스트라이크에서 주자 그대로·무득점 1아웃 + 공이 안 맞음(no_play/no_swing)이면
+    다음 타자 카운트가 이미 1-2 등으로 진행되어 count_reset=False여도 삼진이다
+    (준PO 3차전 0-2→1-2, PO 5차전 1-2→1-2 실측)."""
+    on1 = (True, False, False)
+    j = one(R(772, inning=7, half="bot", outs=1, balls=0, strikes=2, bases=on1),
+            R(790, inning=7, half="bot", outs=2, balls=1, strikes=2, bases=on1),
+            [Cue(774.1, "pitch_seen", ""), _view(778.3, "no_play")])
+    assert j.code == "strikeout"
+    j2 = one(R(1004, inning=9, outs=1, balls=1, strikes=2, bases=(False, True, False)),
+             R(1018, inning=9, outs=2, balls=1, strikes=2, bases=(False, True, False)),
+             [Cue(1008.1, "no_swing", ""), Cue(1008.1, "pitch_seen", "")])
+    assert j2.code == "strikeout" and j2.detail.get("looking") is True
+
+
+def test_under_two_strikes_swing_and_k_speech_with_view_unknown_is_strikeout():
+    """2스트라이크 미만(1-1)에서 관절이 투구 뒤 화면을 못 가렸더라도(view_unknown, in_play 아님)
+    스윙과 이 타석 범위의 '삼진' 해설이 둘 다 있으면 삼진이다(2025 준PO 1차전 3회말 실측)."""
+    reads = twice(R(538, inning=3, half="bot", outs=1, balls=1, strikes=1),
+                  R(548, inning=3, half="bot", outs=2, balls=2, strikes=2))
+    cues = [Cue(540, "speech", "2타자 연속 3진"), Cue(541.5, "swing", ""),
+            Cue(541.5, "pitch_seen", ""), _view(542.5, "view_unknown")]
+    assert [j.code for j in judge_checked(reads, cues) if j.transition] == ["strikeout"]
+    # 공이 맞아 나간 화면(in_play)이 있으면 삼진이 아니다
+    in_play_cues = [Cue(540, "speech", "2타자 연속 3진"), Cue(541.5, "swing", ""),
+                    Cue(541.5, "pitch_seen", ""), _view(542.5, "in_play")]
+    assert [j.code for j in judge_checked(reads, in_play_cues) if j.transition] == ["out"]
+    # 받아쓰기 '3제도로 물러납니다'·'삼제도로 돌려세웁니다'도 삼진 콜로 인식
+    misheard = [Cue(540, "speech", "3제도로 물러납니다"), Cue(541.5, "swing", ""),
+                Cue(541.5, "pitch_seen", ""), _view(542.5, "no_play")]
+    assert [j.code for j in judge_checked(reads, misheard) if j.transition] == ["strikeout"]
+    # 독립 리뷰 5건 회귀 테스트:
+    # 1) count_reset=False 멀티 투구(타자 A 타구 아웃 + 타자 B no_play/no_swing)는 삼진 아님
+    on1 = (True, False, False)
+    multi = [Cue(774, "swing", ""), Cue(774, "pitch_seen", ""), _view(776, "in_play"),
+             Cue(786, "no_swing", ""), Cue(786, "pitch_seen", ""), _view(788, "no_play")]
+    assert one(R(772, outs=1, balls=0, strikes=2, bases=on1),
+               R(790, outs=2, balls=1, strikes=2, bases=on1), multi).code == "out"
+    # 2) in_play가 있는데 뒤 투구 no_swing이 took으로 잡혀도 루킹 삼진 아님
+    took_inplay = [Cue(102, "swing", ""), Cue(102, "pitch_seen", ""), _view(105, "in_play"),
+                   Cue(114, "no_swing", ""), Cue(114, "pitch_seen", ""), _view(118, "no_play")]
+    assert one(R(100, outs=0, balls=0, strikes=2),
+               R(116, outs=1, balls=1, strikes=2), took_inplay).code == "out"
+    # 3) 스윙 직후 짝 화면이 tr.t 뒤 IN_PLAY이면 삼진 아님
+    late_inplay = [Cue(101, "speech", "앞 타석 삼진으로 물러났던 타자"),
+                   Cue(104.5, "swing", ""), Cue(104.5, "pitch_seen", ""), _view(109, "in_play")]
+    assert one(R(100, inning=3, outs=2, strikes=1),
+               R(107, inning=3, half="bot"), late_inplay).code == "out"
+    # 4) VIEW_UNKNOWN 완화 경로에서는 tr.before.t 이전 앞 타석 삼진 해설을 역추적하지 않음
+    prev_k = [Cue(530, "speech", "루킹 삼진입니다 원아웃"),
+              Cue(541, "swing", ""), Cue(541, "pitch_seen", ""), _view(543, "view_unknown")]
+    assert one(R(536, outs=1, strikes=1), R(548, outs=2), prev_k).code == "out"
+    # 5) VIEW_UNKNOWN 뒤 14초 리플레이 후 점수판 반영이어도 view_unknown 시각 기준으로 스윙 탐색
+    long_rep = [Cue(540, "speech", "2타자 연속 3진"),
+                Cue(541.5, "swing", ""), Cue(541.5, "pitch_seen", ""), _view(542.5, "view_unknown")]
+    assert one(R(538, outs=1, balls=1, strikes=1), R(556, outs=2), long_rep).code == "strikeout"
+    # 6) VIEW_UNKNOWN 완화 경로에서 tr.t 뒤 다음 반 이닝 선두 타자 삼진 말은 받지 않음(KS1 실측)
+    next_half_k = [Cue(598.7, "swing", ""), Cue(598.7, "pitch_seen", ""),
+                   _view(599.1, "view_unknown"),
+                   Cue(620.0, "speech", "헛스윙. 3구 3진. 선두 타자 최영우를 3진 처리합니다.")]
+    assert one(R(593, outs=2, balls=1, strikes=1),
+               R(615, half="bot", strikes=1), next_half_k).code == "out"

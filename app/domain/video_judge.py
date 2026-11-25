@@ -194,7 +194,9 @@ SWING_K_SPELLINGS = ("스윙 선진", "스프링 섬지", "스프링 선든",
                      # 4차전 4회초 하주석 '3구 선진!', 4회말 박병호 '스윙 3집') — 받아쓰기 전체
                      # (2026-11-25)에서 '선진' 7번은 모두 삼진 콜이었다. 숫자를 붙인 꼴만 — '야구
                      # 선진국'의 '구 선진'은 안 받는다
-                     *(f"{n}구 선진" for n in range(10)), "스윙 3집")
+                     *(f"{n}구 선진" for n in range(10)), "스윙 3집",
+                     # '삼진으로'를 '삼제도로'·'3제도로'로(받아쓰기 전체 2026-11-26: 3건 모두 삼진)
+                     "삼제도로", "3제도로")
 # 받아쓰기(Whisper)가 숫자로 적는 말 — '삼진'을 '3진'으로(2026-11-07 하이라이트 실측: "4타자 연속
 # 3진"). '3진루' 같은 말은 해설에 없다. '스윙 섬진', '고의사고를 해 주는 거죠'(준플레이오프 2차전)
 _ASR_WORDS = {"삼진": ("3진", "섬진", *STRIKEOUT_CALLS, *SWING_K_SPELLINGS),
@@ -718,31 +720,57 @@ def judge_transition(
             return make("result", "strikeout", 0.5, [k])
         took = _took_last_pitch(near, tr.t, tr.before.t)
         # 안 쳤는데 아웃 — 3스트라이크뿐이다. 주자가 움직였으면 다른 플레이가 섞였다(홈스틸 실측)
-        # 3아웃이면 점수판이 주자를 지운다 — 이닝이 바뀌었으면 주자 모양은 보지 않는다
+        # 3아웃이면 점수판이 주자를 지운다 — 이닝이 바뀌었으면 주자 모양은 보지 않는다.
+        # 주자가 그대로이고 무득점에 1아웃이면 타자 아웃이 확정이므로 다음 타자 카운트(1-2 등)로
+        # count_reset이 False여도 삼진이다(준PO 3차전 0-2→1-2, PO 5차전 1-2→1-2 실측).
+        # 단, count_reset이 False일 때는 다음 타자 투구가 섞였을 수 있어 전이 구간에 타구(IN_PLAY)가
+        # 없고 투구·화면이 1개 이하일 때만 허용한다(독립 리뷰)
         same_bases = b == a or tr.half_change
-        if took and (tr.count_reset or tr.half_change) and same_bases and not tr.runs:
+        views_in = [c for c in cues if c.kind in (IN_PLAY, NO_PLAY, VIEW_UNKNOWN)
+                    and tr.before.t < c.t <= tr.t]
+        pitches_in = [c for c in cues if c.kind == PITCH_SEEN
+                      and tr.before.t < c.t <= tr.t]
+        single_unbatted = (not any(c.kind == IN_PLAY for c in views_in)
+                           and len(views_in) <= 1 and len(pitches_in) <= 1)
+        can_infer_k = tr.count_reset or tr.half_change or single_unbatted
+        if took and not in_play and same_bases and not tr.runs and can_infer_k:
             return make("result", "strikeout", 0.5, [took], looking=True)
         # 2스트라이크에서 공이 안 맞았는데 아웃 — 삼진이다(휘둘렀는지는 모른다)
-        if no_play and (tr.count_reset or tr.half_change) and same_bases and not tr.runs:
+        if no_play and same_bases and not tr.runs and can_infer_k:
             return make("result", "strikeout", 0.5, [no_play])
-    if tr.outs_made == 1 and tr.before.strikes < 2 and no_play and not tr.runs and (
-            b == a or tr.half_change):
+    any_in_play = any(c.kind == IN_PLAY and tr.before.t < c.t <= tr.t for c in cues)
+    if (tr.outs_made == 1 and tr.before.strikes < 2 and not in_play and not any_in_play
+            and not tr.runs and (b == a or tr.half_change)):
         # 직전 판독이 타석 시작(0-0)이라 2스트라이크를 못 봤다 — 보인 투구가 휘둘렀는데
-        # 공이 안 맞았고
+        # 공이 안 맞았고(또는 못 가름이고 in_play가 아님)
         # 해설이 삼진이면 삼진이다(한국시리즈 5차전 2회말 '탈삼진'이 '아웃'으로). 둘 다 있어야 한다.
         # 주자가 그대로인데 아웃이 늘었고 공이 안 맞았으니 타자 아웃이다 — 새 판독은 다음 타자의
         # 카운트(0-1)라 '카운트가 0-0으로'는 따지지 않는다
-        swung = _swung_last_pitch(cues, no_play.t, tr.before.t)
+        last_view = max((c for c in cues if c.kind in (IN_PLAY, NO_PLAY, VIEW_UNKNOWN)
+                         and tr.before.t < c.t <= tr.t), key=lambda c: c.t, default=None)
+        view_t = no_play.t if no_play is not None else (
+            last_view.t if last_view is not None else tr.t)
+        swung = _swung_last_pitch(cues, view_t, tr.before.t)
+        # 스윙 직후 짝 화면이 IN_PLAY이면(tr.t 직후 화면 등) 타구 아웃이므로 삼진 제외(독립 리뷰)
+        if swung is not None:
+            own_view = min((c for c in cues if c.kind in (IN_PLAY, NO_PLAY, VIEW_UNKNOWN)
+                            and c.t >= swung.t), key=lambda c: c.t, default=None)
+            if own_view is not None and own_view.kind == IN_PLAY and not any(
+                    c.kind == PITCH_SEEN and swung.t < c.t < own_view.t for c in cues):
+                swung = None
         # 직전 상태 전의 '삼진'은 앞 타자 말이다. 공이 맞은 단서가 있으면 아니다(독립 리뷰).
         # 받아쓰기는 조각(10초) 시작 시각에 찍힌다 — 직전 상태가 보인 순간을 품은 조각은 이
         # 타석의 말도 담는다(준플레이오프 3차전: 상태 471초 '2-1', '여섯 번째 탈삼진' 조각 470초).
-        # 직전 상태가 이미 타석 중간(카운트가 0-0 아님)일 때만 — 타석이 막 시작했으면 그 조각은
-        # 앞 타자 말일 수 있다
+        # 직전 상태가 이미 타석 중간(카운트가 0-0 아님)이고 no_play가 확인됐을 때만 역추적 허용
+        # (VIEW_UNKNOWN 완화 경로에서는 앞 타석 미소비 삼진 해설 누수 차단 — 독립 리뷰)
         mid_pa = tr.before.strikes >= 1  # 회상('삼진 여섯 개째')을 덜 받게 — 독립 리뷰
         # 직전 상태가 보인 순간에 시작한 조각은 그 뒤의 말이다(2025 플레이오프 2차전 5회초: 상태
-        # 500.0초 0-0, '신상진' 조각 500.0초 — 하이라이트가 카운트를 건너뛰고 2-2 삼진)
-        in_window = [c for c in near if c.t >= tr.before.t
-                     or (mid_pa and tr.before.t - c.t < ASR_LEAD)]
+        # 500.0초 0-0, '신상진' 조각 500.0초 — 하이라이트가 카운트를 건너뛰고 2-2 삼진).
+        # VIEW_UNKNOWN 완화 경로(no_play 없음)에서는 새 상태(tr.t) 뒤의 다음 타자·이닝 말도
+        # 받지 않는다(KS1 594.8초: 3아웃 뒤 다음 이닝 선두 타자 삼진 말 유입 방지)
+        in_window = [c for c in near
+                     if (tr.before.t <= c.t <= tr.t if no_play is None
+                         else c.t >= tr.before.t or (mid_pa and tr.before.t - c.t < ASR_LEAD))]
         # 해설이 낫아웃이라 했다 — 3스트라이크를 포수가 놓쳐 태그·1루 송구로 아웃이다(2025
         # 플레이오프 4차전 8회초 노시환 '낫아웃 상태로 태그하면서', 직전 판독이 1-1이라
         # 2스트라이크를 못 봄). '삼진'과 같은 조각에 함께 나오므로 삼진보다 먼저 본다.
@@ -750,7 +778,8 @@ def judge_transition(
         # 1루가 비었거나 2아웃일 때만(5.09(a)(3))
         miss = _strike_three_miss(near)
         dts = _speech(in_window, "낫아웃", "낫 아웃")
-        if dts and (swung or miss) and dts_possible(tr.before) and not _has(near, "contact"):
+        if no_play and dts and (swung or miss) and dts_possible(tr.before) and not _has(
+                near, "contact"):
             return make("call", "dropped_third_strike", 0.5, [dts, swung, miss], out=True)
         k = _speech(in_window, "삼진")
         if swung and k and not _has(near, "contact"):
