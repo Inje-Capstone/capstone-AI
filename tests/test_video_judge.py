@@ -3066,3 +3066,45 @@ def test_under_two_strikes_swing_and_k_speech_with_view_unknown_is_strikeout():
                    Cue(620.0, "speech", "헛스윙. 3구 3진. 선두 타자 최영우를 3진 처리합니다.")]
     assert one(R(593, outs=2, balls=1, strikes=1),
                R(615, half="bot", strikes=1), next_half_k).code == "out"
+
+
+def test_merged_rbi_hit_in_zero_out_and_same_half_without_third():
+    """합쳐진 득점 전이에서 적시타 복원(실측 2건) 및 독립 리뷰 오탐 차단:
+    1) 무사 득점 뒤 반 이닝 종료 + 적시타 해설(2025 준PO 6회말 — 타구 1초 뒤 진행 중 카운트 첫 판독)
+    2) 같은 반 이닝 1·2루 주자만 있는 1득점 + 1아웃 합쳐짐 + 적시타 해설(PO 4차전 7회말)
+    3) 무사 병살 1득점 + 새 반 이닝 안타 말, 주자 0명 합쳐짐, 아웃→안타 순서는 out 유지."""
+    on12 = (True, True, False)
+    on13 = (True, False, True)
+    on2 = (False, True, False)
+    on1 = (True, False, False)
+    # 1) 무사 득점 뒤 반 이닝 종료
+    r0 = twice(R(498, inning=6, half="bot", outs=0, balls=1, strikes=1, bases=on12, home=1),
+               R(549, inning=7, half="top", outs=2, balls=3, strikes=2, home=2))
+    c0 = [Cue(496.7, "pitch_seen", ""), _view(497.0, "in_play"),
+          Cue(530.0, "speech", "디아즈의 적시타. 스코어는 2:0")]
+    assert [j.code for j in judge_checked(r0, c0) if j.transition] == ["reach"]
+    # 무사 1·3루 병살타 1득점 + 새 반 이닝 선두타자 안타 말은 out 유지(독립 리뷰)
+    r_dp = twice(R(100, inning=4, outs=0, bases=on13),
+                 R(148, inning=4, half="bot", outs=0, bases=on1, away=1))
+    c_dp = [Cue(104, "pitch_seen", ""), _view(105, "in_play"),
+            Cue(107, "speech", "유격수 잡아서 2루, 1루까지 병살타! 3루 주자 홈을 밟습니다."),
+            Cue(142, "speech", "4회말 선두타자 좌익수 앞 안타로 출루합니다!")]
+    assert [j.code for j in judge_checked(r_dp, c_dp) if j.transition] == ["out"]
+    # 2) 같은 반 이닝 3루 주자 없는 1득점 + 1아웃 합쳐짐 + 적시타 해설
+    r3 = twice(R(915, inning=7, half="bot", outs=1, bases=on2, away=2, home=1),
+               R(955, inning=7, half="bot", outs=2, balls=1, strikes=2, bases=on1, away=2, home=2))
+    c3 = [Cue(926.4, "pitch_seen", ""), _view(927.2, "in_play"),
+          Cue(940.0, "speech", "동점 적시타를 만들어냅니다")]
+    assert [j.code for j in judge_checked(r3, c3) if j.transition] == ["reach"]
+    # 주자 0명이거나 첫 타석 땅볼 아웃 뒤 다음 타석 적시타 해설은 out 유지(독립 리뷰)
+    r_empty = twice(R(100, inning=5, outs=0), R(145, inning=5, outs=1, bases=on1, away=1))
+    c_empty = [Cue(104, "pitch_seen", ""), _view(105, "in_play"),
+               Cue(137, "speech", "중전 적시타, 1점 선취!")]
+    assert [j.code for j in judge_checked(r_empty, c_empty) if j.transition] == ["out"]
+    r_order = twice(R(100, inning=7, half="bot", outs=1, bases=on2, away=2, home=1),
+                    R(135, inning=7, half="bot", outs=2, bases=on1, away=2, home=2))
+    c_order = [Cue(104, "pitch_seen", ""), _view(105, "in_play"),
+               Cue(107, "speech", "2루수 땅볼 아웃, 주자는 3루까지 진루합니다."),
+               Cue(124, "pitch_seen", ""), _view(125, "in_play"),
+               Cue(127, "speech", "우익수 앞 적시타!")]
+    assert [j.code for j in judge_checked(r_order, c_order) if j.transition] == ["out"]
