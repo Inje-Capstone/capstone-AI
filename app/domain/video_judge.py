@@ -622,15 +622,6 @@ def judge_transition(
     if tr.outs_made == 0 and tr.count_reset and a[0]:
         # 볼넷·사구는 밀려난 주자만 간다 — 모양이 안 맞으면 공이 맞아 나간 출루다(낫아웃은 예외)
         forced = forced_to_first(b, a, tr.runs)
-        hbp = (_has(near, "hit_by_pitch") or _speech(near, *HBP_WORDS)) if forced else None
-        if hbp:
-            return make("result", "hbp", 0.5, [hbp])
-        dts = _strike_three_miss(near) or _speech(near, "낫아웃", "낫 아웃")
-        # 낫아웃은 1루가 비었거나 2아웃일 때만(5.09(a)(3)). 2스트라이크가 보였으면 확신도를 더 준다
-        if dts and dts_possible(tr.before):
-            prior = 0.5 if tr.before.strikes == 2 else 0.3
-            return make("call", "dropped_third_strike", prior,
-                        [dts, _speech(near, "낫아웃", "낫 아웃")])
         # 공이 맞아 나갔으면(넓은 경기장 화면) 볼넷이 아니다 — 해설의 '볼넷'은 다른 타석 말이다.
         # 점수판이 타구 뒤에야 직전 상태로 처음 읽혔어도 같다(_lag_in_play). 마지막 공을 그냥
         # 보냈으면(관절) 넓은 화면은 타구가 아니다 — 볼넷 뒤 밀려 가는 주자를 비춘다(2025 준PO
@@ -646,9 +637,36 @@ def judge_transition(
             _speech(near, *WALK_WORDS) or _has(near, "ball_four"))
         swung = _swung_last_pitch(near, tr.t, tr.before.t)
         batted = _has(near, "contact") or swung or played
+        hbp_cue = _has(near, "hit_by_pitch") if forced else None
+        hbp_speech = _speech(near, *HBP_WORDS) if forced else None
+        # 연속 4사구(볼넷 직후 다음 타자 사구)·이닝 요약('볼넷 2개, 몸에 맞는 공 1')에서
+        # 서로 다른 조각에 이 타석 범위의 볼넷 말이 사구 말보다 먼저 나오고, 사구 말이 새 상태
+        # 이후이거나 다음 타석 투구를 덮는 조각이면 3볼 볼넷이 우선한다 — 앞 타자 볼넷이 뒤 타자
+        # 사구 말을 소비해 연쇄 오판되는 것도 막는다. 동일 조각·투구 전 사구 말은 사구 유지
+        # (독립 리뷰: 먼저 타석 범위로 거른 뒤 매칭, 경고·가정 표현과 투구 내 실제 3볼 사구 보호)
+        walk_in_pa = None if played or _lag_in_play(cues, tr) or not forced else (
+            _speech([c for c in near if c.t >= tr.before.t - ASR_LEAD], *WALK_WORDS)
+            or _has(near, "ball_four"))
+        piece = _piece_sec(cues)
+        next_pa_hbp = hbp_speech is not None and (
+            hbp_speech.t >= tr.t
+            or any(c.kind in (PITCH_SEEN, VIEW_START)
+                   and tr.t < c.t < hbp_speech.t + piece for c in cues))
+        walk_first = (tr.before.balls == 3 and not batted and walk_in_pa is not None
+                      and not any(w in walk_in_pa.text for w in NOT_WALK_CALL)
+                      and next_pa_hbp and walk_in_pa.t < hbp_speech.t)
+        hbp = hbp_cue or (None if walk_first else hbp_speech)
+        if hbp:
+            return make("result", "hbp", 0.5, [hbp])
+        dts = _strike_three_miss(near) or _speech(near, "낫아웃", "낫 아웃")
+        # 낫아웃은 1루가 비었거나 2아웃일 때만(5.09(a)(3)). 2스트라이크가 보였으면 확신도를 더 준다
+        if dts and dts_possible(tr.before):
+            prior = 0.5 if tr.before.strikes == 2 else 0.3
+            return make("call", "dropped_third_strike", prior,
+                        [dts, _speech(near, "낫아웃", "낫 아웃")])
         if forced and tr.before.balls == 3 and not batted:
             return make("result", "walk", 0.6,
-                        [walk_speech, _took_last_pitch(near, tr.t, tr.before.t), no_play])
+                        [walk_in_pa or walk_speech, took, no_play])
         # 3볼에서 휘둘렀는데 1루 — 안타거나, 심판이 체크스윙을 '안 돌았다'로 본 볼넷이다
         seen = {"observed": OBSERVED_SWING_ON_BALL_FOUR} if tr.before.balls == 3 and swung else {}
         if walk_speech:
@@ -792,6 +810,8 @@ RUNNER_GO = re.compile(STEAL_RUN.pattern + r"|주자[가는]?\s*[뜁뜹]니다")
 NOT_STEAL_RUN = ("견제", "악송구", "실책", "뒤로 빠", "공이 빠")
 # 1사 득점 적시타 분기에서 안타가 아닌 득점 말을 거르는 낱말 — 규칙 카탈로그 오염 방지
 NOT_HIT_WORDS = ("폭투", "포일", "실책", "태그업")
+# 3볼 사구에서 투구 전 볼넷 경고·가정 멘트를 볼넷 콜로 보지 않기 위한 제외 낱말(독립 리뷰)
+NOT_WALK_CALL = ("주면", "위기", "조심", "피해")
 
 
 def _steal_said(cues: Sequence[Cue]) -> Optional[Cue]:
@@ -1562,22 +1582,38 @@ def _agrees(code: str, said: set[str]) -> bool:
     return code in said or any((code, s) in SAME_KIND or (s, code) in SAME_KIND for s in said)
 
 
+def _same_transition_shape(v: Judgment, j: Judgment) -> bool:
+    """두 판정의 전이 결과(아웃·득점·종료 상태)가 같은가 — _merge_split 병합 손실 방지."""
+    if v.transition is None or j.transition is None:
+        return False
+    return (v.transition.after == j.transition.after
+            and v.transition.outs_made == j.transition.outs_made
+            and v.transition.runs == j.transition.runs)
+
+
 def _check_play(j: Judgment, v: Judgment, said: set[str]) -> Judgment:
     """점수판 전이 판정 하나의 대조 — 영상이 종류까지 낸 판정은 해설이 말한 것과 맞춘다."""
+    same_tr = _same_transition_shape(v, j)
     if v.code in GENERIC_CODES or v.confidence < MIN_CONFIDENCE:
         if v.code == j.code:
             j.detail["check"] = CHECK_VIDEO_ONLY
         else:
             j.detail.update(check=CHECK_REFINED, video_code=v.code)
     elif _agrees(v.code, said):
+        if (same_tr and v.code != j.code and not _agrees(v.code, {j.code})
+                and not _agrees(j.code, said)):
+            v.detail["check"] = CHECK_CONFIRMED
+            return v
         j.detail["check"] = CHECK_CONFIRMED
     elif said:
         j.detail.update(check=CHECK_CONFLICT, video_code=v.code)
         j.evidence.append(f"영상은 {_CODE_TEXT.get(v.code, v.code)} — 해설과 달라 보류")
         j.confidence = min(j.confidence, HOLD_CONFIDENCE)
-    else:  # 대조 범위 밖의 말이 판정을 바꿨다 — 영상 판정을 그대로 둔다
+    elif same_tr:  # 대조 범위 밖의 말이 판정을 바꿨다 — 영상 판정을 그대로 둔다
         v.detail["check"] = CHECK_VIDEO_ONLY
         return v
+    else:
+        j.detail["check"] = CHECK_VIDEO_ONLY
     return j
 
 
