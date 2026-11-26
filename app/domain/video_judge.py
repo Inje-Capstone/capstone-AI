@@ -201,9 +201,8 @@ SWING_K_SPELLINGS = ("스윙 선진", "스프링 섬지", "스프링 선든",
 # 3진"). '3진루' 같은 말은 해설에 없다. '스윙 섬진', '고의사고를 해 주는 거죠'(준플레이오프 2차전)
 _ASR_WORDS = {"삼진": ("3진", "섬진", *STRIKEOUT_CALLS, *SWING_K_SPELLINGS),
               "고의사구": ("고의사고",), "태그업": ("탭업",),
-              # '낫아웃'을 '랏아웃'으로(2025 플레이오프 4차전 8회초 노시환 '랏아웃 상태로
-              # 태그하면서')
-              "낫아웃": ("랏아웃",),
+              # '낫아웃'을 '랏아웃'·'넛 아웃'으로(2025 PO 4차전 노시환, 2025 PO 1차전 7회초)
+              "낫아웃": ("랏아웃", "넛 아웃", "넛아웃"),
               # 받아쓰기가 '몸에 맞는 공'을 '못 맞는 공'으로, '선제 투런'을 '선자 투럼'으로 적었다
               # (와일드카드 1차전 7회초 사구, 1회말 오스틴 홈런)
               # '몸을 맞는 공'(2025 플레이오프 2차전 5회초 강민호 사구)
@@ -525,6 +524,20 @@ def judge_transition(
             k = k or _swung_last_pitch(cues, no_play.t, tr.before.t)
             if k:
                 return make("result", "strikeout", 0.5, [k, no_play], merged=True)
+        # 출루·득점이 섞인 합쳐진 전이라도 구간 내 타구 화면(IN_PLAY)이 없고 관측된 투구가
+        # 헛스윙(swung) + 공이 안 맞음(no_play) + 그 투구 범위 삼진 해설이면 관측된 플레이는
+        # 삼진이다(2025 KS 3차전 6회초 삼진+출루, KS 4차전 5회초 밀어내기+삼진 실측).
+        # no_play.t 기준 상한(CUE_AFTER)으로 뒤쪽 무관 멘트를 막고 낫아웃은 제외한다(독립 리뷰)
+        if tr.outs_made == 1 and no_play and not any(
+                c.kind == IN_PLAY and tr.before.t < c.t <= tr.t for c in cues):
+            swung = _swung_last_pitch(cues, no_play.t, tr.before.t)
+            k_scope = [c for c in near
+                       if tr.before.t <= c.t <= min(tr.t, no_play.t + CUE_AFTER)
+                       and c.t + piece > no_play.t]
+            k_said = _speech(k_scope, "삼진")
+            dts_in_scope = _speech(k_scope, "낫아웃", "낫 아웃") or _strike_three_miss(near)
+            if swung and k_said and not dts_in_scope and not _has(near, "contact"):
+                return make("result", "strikeout", 0.5, [k_said, swung, no_play], merged=True)
         return make("result", "out" if tr.outs_made else "reach", 0.5, merged=True)
 
     # 같은 타석 안의 주자 움직임 (카운트 유지 — 0-0 카운트면 리셋처럼 보여도 단서로 가른다)
@@ -723,6 +736,14 @@ def judge_transition(
     if tr.outs_made == 1 and tr.before.strikes == 2:
         miss = _strike_three_miss(near)
         dts = _speech(near, "낫아웃", "낫 아웃")
+        if tr.half_change and not dts and not _has(near, "contact"):
+            # 반 이닝이 바뀐 전이는 이닝 사이 화면이 길어 낫아웃 해설이 near 창(20초) 앞일 수 있다
+            # — 직전 상태를 덮는 조각부터 CAUGHT_SEC/next_view 안까지만 본다(건너뛴 이닝 누수 차단,
+            # 독립 리뷰). 낫아웃 1루 송구는 넓은 화면(IN_PLAY)이 정상이므로 IN_PLAY는 빼지 않는다
+            dts_end = min(tr.t, next_view, seen + CAUGHT_SEC)
+            dts = _speech(
+                [c for c in cues if c.kind == "speech" and c.t + piece > tr.before.t
+                 and c.t <= dts_end], "낫아웃", "낫 아웃")
         if (miss or dts) and dts_possible(tr.before):  # 낫아웃 상황이었지만 1루에서 아웃
             return make("call", "dropped_third_strike", 0.5, [miss, dts], out=True)
         # 공이 맞아 나갔으면 삼진이 아니다 — 해설의 '삼진'은 앞 타자 말일 수 있다
@@ -1628,7 +1649,10 @@ def _commentary_says(t: float, heard: Sequence[Cue], window: tuple[float, float]
     때까지 한 말도 본다 — 하이라이트는 다시보기가 길어 새 점수판이 30초 넘게 뒤에 보인다."""
     near = list(_near(heard, t, *window))
     if tr is not None:
-        near += [c for c in heard if tr.before.t <= c.t <= tr.t + window[1] and c not in near]
+        piece = _piece_sec(heard)
+        lo = tr.before.t - piece if tr.half_change else tr.before.t
+        near += [c for c in heard if (c.t > lo if tr.half_change else c.t >= lo)
+                 and c.t <= tr.t + window[1] and c not in near]
     return {code for code, _, words in _CUE_ONLY if _speech(near, *words)}
 
 

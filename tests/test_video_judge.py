@@ -3108,3 +3108,54 @@ def test_merged_rbi_hit_in_zero_out_and_same_half_without_third():
                Cue(124, "pitch_seen", ""), _view(125, "in_play"),
                Cue(127, "speech", "우익수 앞 적시타!")]
     assert [j.code for j in judge_checked(r_order, c_order) if j.transition] == ["out"]
+
+
+def test_merged_strikeout_with_walk_or_reach_and_half_change_dts():
+    """1) 출루·득점이 섞인 합쳐진 전이(not one_play)라도 구간 내 IN_PLAY가 없고 관측된 투구가
+    스윙+no_play+삼진 해설이면 삼진(2025 KS 3차전 6회초, KS 4차전 5회초 실측).
+    2) 반 이닝 종료(half_change) 2스트라이크 낫아웃은 이닝 사이 화면이 길어 near(20초) 앞인
+    직전 상태 덮는 조각('넛 아웃' 포함)에서도 낫아웃 아웃으로 판정(2025 PO 1차전 7회초 실측)."""
+    on2, on12, full = (False, True, False), (True, True, False), (True, True, True)
+    r_k1 = twice(R(450, inning=6, outs=1, balls=1, strikes=2, bases=on2),
+                 R(463, inning=6, outs=2, bases=on12))
+    c_k1 = [Cue(450, "speech", "1볼 2스트라이크. 이렇게 삼진아웃."),
+            Cue(452.1, "swing", ""), Cue(452.1, "pitch_seen", ""), _view(455.9, "no_play")]
+    assert [j.code for j in judge_checked(r_k1, c_k1) if j.transition] == ["strikeout"]
+    # 구간 내 IN_PLAY 타구 화면이 섞여 있으면 삼진으로 단정하지 않고 out 유지
+    c_k1_hit = [*c_k1, _view(451.0, "in_play")]
+    assert [j.code for j in judge_checked(r_k1, c_k1_hit) if j.transition] == ["out"]
+    r_k2 = twice(R(775, inning=5, outs=1, bases=full, away=3, home=7),
+                 R(810, inning=5, outs=2, balls=1, strikes=1, bases=full, away=4, home=7))
+    c_k2 = [Cue(800, "speech", "스윙 삼진. 큰 고비를 넘겼습니다."),
+            Cue(802.2, "swing", ""), Cue(802.2, "pitch_seen", ""), _view(803.3, "no_play")]
+    assert [j.code for j in judge_checked(r_k2, c_k2) if j.transition] == ["strikeout"]
+    # 반 이닝 종료 2스트라이크 낫아웃(31초 간격, '넛 아웃')
+    r_dts = twice(R(966, inning=7, outs=2, balls=1, strikes=2),
+                  R(991, inning=8, outs=0))
+    c_dts = [Cue(960, "speech", "떨어지는 건 결국 참지 못했고, 넛 아웃 사이드로."),
+             Cue(967.4, "swing", ""), Cue(967.4, "pitch_seen", ""), _view(967.7, "in_play")]
+    got = [j for j in judge_checked(r_dts, c_dts) if j.transition]
+    assert len(got) == 1 and got[0].code == "dropped_third_strike" and got[0].detail["out"] is True
+    # 독립 리뷰 회귀 테스트:
+    # 1) NO_PLAY가 함께 있는 반 이닝 종료 낫아웃이 직전 상태 덮는 조각에 있어도 judge_checked 유지
+    r_dts_np = twice(R(100, inning=7, outs=2, balls=1, strikes=2), R(140, inning=7, half="bot"))
+    c_dts_np = [_view(104, "no_play"), Cue(95, "speech", "넛 아웃! 1루 송구 아웃"),
+                Cue(105, "speech", "이닝이 끝납니다")]
+    assert [j.code for j in judge_checked(r_dts_np, c_dts_np) if j.transition] == [
+        "dropped_third_strike"]
+    # 2) 건너뛴 반 이닝 65초 뒤 낫아웃 해설은 앞 이닝 3아웃을 낫아웃으로 오염시키지 않음
+    r_skip = twice(R(100, inning=5, outs=2, balls=2, strikes=2), R(220, inning=6, outs=0))
+    c_skip = [Cue(104, "no_swing", ""), Cue(104, "pitch_seen", ""), _view(105, "no_play"),
+              Cue(106, "speech", "루킹 삼진"), Cue(165, "speech", "낫아웃! 1루 송구 아웃")]
+    assert [j.code for j in judge_checked(r_skip, c_skip) if j.transition] == ["strikeout"]
+    # 3) 합쳐진 전이에서 no_play 뒤 35초 지난 삼진 회상 멘트 및 낫아웃 동반 조각은 삼진 아님
+    on1 = (True, False, False)
+    r_late = twice(R(100, inning=3, outs=0), R(145, inning=3, outs=1, bases=on1))
+    c_late = [Cue(104, "swing", ""), Cue(104, "pitch_seen", ""), _view(105, "no_play"),
+              Cue(130, "speech", "땅볼 아웃으로 1사 1루"),
+              Cue(140, "speech", "앞선 타석 삼진이었던 다음 타자입니다")]
+    assert [j.code for j in judge_checked(r_late, c_late) if j.transition] == ["out"]
+    r_dts_m = twice(R(100, inning=4, outs=0), R(130, inning=4, outs=1, bases=on1))
+    c_dts_m = [Cue(124, "swing", ""), Cue(124, "pitch_seen", ""), _view(125, "no_play"),
+               Cue(122, "speech", "스윙 삼진, 낫아웃으로 1루 살아 나갑니다")]
+    assert [j.code for j in judge_checked(r_dts_m, c_dts_m) if j.transition] == ["out"]
