@@ -32,6 +32,7 @@ from app.domain.video_judge import (  # noqa: E402
     CHECK_CONFLICT,
     GENERIC_CODES,
     MIN_CONFIDENCE,
+    drop_stale_states,
     judge_checked,
     merge_states,
     observe,
@@ -63,12 +64,13 @@ def build(
     # 점수판 전용 판독·Whisper 해설이 있으면 그걸로 — 클립 평가(eval_clips)와 같은 입력
     readings, cues, min_repeat = observe(snap)
     judgments = judge_checked(readings, cues, min_repeat=min_repeat, finished=True)  # 녹화본
-    events = to_relay_events(judgments, min_confidence)
+    events = to_relay_events(judgments, min_confidence, use_play_time=True)  # 녹화본 — 공 뒤 화면에
     stable = stabilize(readings, min_repeat)
     enriched = data is not None and offset is not None
     if enriched:
         events = enrich(events, data.events, offset, stable)
-    events = merge_states(events, state_events(stable))  # 화면 스코어보드 = 중계 점수판
+    states = drop_stale_states(state_events(stable), judgments)
+    events = merge_states(events, states)  # 화면 스코어보드 = 중계 점수판
     last = max((r.t for r in readings), default=0)
     return {
         "_note": ("플레이 판정은 영상(점수판 판독 × 장면·해설 단서)" +

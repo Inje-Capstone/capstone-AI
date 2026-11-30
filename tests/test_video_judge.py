@@ -2853,3 +2853,433 @@ def test_hit_before_skipped_half_innings_ignores_the_view_of_the_pitch_that_made
            _view(20, "no_play")]
     (j,) = [j for j in judge(late, hit) if j.transition is not None]
     assert j.code == "reach"
+
+
+def test_count_cleared_before_the_runner_scores_is_not_the_before_state():
+    """2025 플레이오프 4차전 1회초 1사 1루 — 97.3초 문현빈 적시타('5중간 완전히 갈라놨습니다… 득점')
+    뒤 점수판이 104초에 카운트만 0-0으로 지웠고(주자·점수 그대로), 아웃 둘을 건너뛰고 1회말 1-0.
+    그 판독이 직전 상태가 되어 타구 화면이 직전 상태 앞이 됐다('아웃'). 카운트만 지운 판독은 2사가
+    아니어도 뺀다. '중간을 갈라놨습니다'는 안타 묘사, '승패를 갈라놓습니다'는 아니다."""
+    on1 = (True, False, False)
+    reads = twice(R(92, inning=1, outs=1, balls=2, bases=on1),
+                  R(104, inning=1, outs=1, bases=on1),
+                  R(128, inning=1, half="bot", outs=2, balls=3, strikes=2, away=1))
+    assert [r.t for r in fold_cleared(stabilize(reads))] == [92.0, 128.0]
+    play = [Cue(97.3, "swing", "[관절] 타자가 배트를 휘두름"), Cue(97.3, "pitch_seen", ""),
+            _view(97.8, "in_play")]
+    hit = Cue(100, "speech",
+              "5중간 완전히 갈라놨습니다. 리바라토 3루 돕니다. 선취 득점 한화입니다.")
+    assert [j.code for j in judge(reads, play + [hit]) if j.transition is not None] == ["reach"]
+    other = Cue(100, "speech", "이 한 방이 경기의 승패를 갈라놓습니다. 득점 한화입니다.")
+    assert [j.code for j in judge(reads, play + [other]) if j.transition is not None] == ["out"]
+
+
+def test_misheard_strikeout_calls_with_a_pitch_number():
+    """2025 플레이오프 4차전 — 받아쓰기가 '3구 삼진!'을 '3구 선진!'으로(4회초 하주석, 직전 판독
+    0-1), '스윙 삼진'을 '스윙 3집'으로(4회말 박병호 3아웃) 적었다. 숫자를 붙인 꼴만 — '야구
+    선진국'의 '구 선진'은 삼진이 아니다."""
+    on1 = (True, False, False)
+    before = R(285, inning=4, outs=1, strikes=1, bases=on1)
+    after = R(296, inning=4, outs=2, balls=1, strikes=2, bases=on1)
+    pitch = [Cue(291.4, "swing", "[관절] 타자가 배트를 휘두름"), Cue(291.4, "pitch_seen", ""),
+             _view(292.0, "no_play")]
+    said = Cue(290, "speech", "3구 선진! 스트라이크가 들어오면 그것을 컨택하는 타이밍이")
+    assert one(before, after, pitch + [said]).code == "strikeout"
+    plain = Cue(290, "speech", "한국 야구 선진화 이야기를 하자면")
+    assert one(before, after, pitch + [plain]).code == "out"
+    two = R(365, inning=4, half="bot", outs=2, balls=2, strikes=2, bases=(False, True, False))
+    nxt = R(381, inning=5, balls=1, strikes=1)
+    call = Cue(370, "speech", "스윙 3집 이렇게 이닝은 마무리되고 있습니다")
+    assert one(two, nxt, [call]).code == "strikeout"
+
+
+def test_dropped_third_strike_said_when_two_strikes_were_not_read():
+    """2025 플레이오프 4차전 8회초 노시환 — 직전 판독 1-1, 헛스윙 뒤 '낫아웃 상태로 태그하면서'
+    (받아쓰기 '랏아웃'), 아웃 하나. 2스트라이크를 못 봤어도 해설이 낫아웃이라 하면 낫아웃 아웃이다.
+    1루에 주자가 있고 2아웃 전이면 낫아웃이 될 수 없어 그대로 아웃."""
+    pitch = [Cue(906.7, "swing", "[관절] 타자가 배트를 휘두름"), Cue(906.7, "pitch_seen", ""),
+             _view(909.1, "no_play")]
+    said = Cue(910, "speech", "랏아웃 상태로 태그하면서. 태그 걸리면서")
+    j = one(R(904, inning=8, balls=1, strikes=1), R(913, inning=8, outs=1, balls=2), pitch + [said])
+    assert (j.code, j.detail["out"]) == ("dropped_third_strike", True)
+    on1 = (True, False, False)
+    j = one(R(904, inning=8, balls=1, strikes=1, bases=on1),
+            R(913, inning=8, outs=1, balls=2, bases=on1), pitch + [said])
+    assert j.code == "out"
+    # '삼진'과 '낫아웃'이 한 조각에 함께 나와도 낫아웃이 삼진보다 우선한다(독립 리뷰)
+    both = Cue(910, "speech", "헛스윙 삼진! 낫아웃 상태로 태그하면서 아웃!")
+    j = one(R(904, inning=8, balls=1, strikes=1), R(913, inning=8, outs=1, balls=2), pitch + [both])
+    assert (j.code, j.detail["out"]) == ("dropped_third_strike", True)
+    # 스윙·포수 놓침 단서가 없으면 해설 회상이나 앞 타자 누수만으로 낫아웃이 되지 않는다(독립 리뷰)
+    recall = [Cue(105, "pitch_seen", ""), _view(106, "no_play"),
+              Cue(104, "speech", "앞 타석에서 낫아웃 삼진을 당했던 타자인데요")]
+    assert one(R(100, strikes=1), R(110, outs=1), recall).code == "out"
+    leak_reads = twice(R(80, balls=1, strikes=2), R(95, outs=1),
+                       R(100, outs=1, strikes=1), R(110, outs=2))
+    leak_cues = [Cue(90, "catcher_miss", ""), Cue(92, "speech", "낫아웃 상태로 태그 아웃입니다"),
+                 Cue(105, "pitch_seen", ""), _view(106, "no_play")]
+    assert [j.code for j in judge(leak_reads, leak_cues) if j.transition] == [
+        "dropped_third_strike", "out"]
+
+
+def test_fold_cleared_strips_stale_count_after_completed_pa():
+    """점수판이 아웃·주자를 먼저 올리고 앞 타석 카운트가 잠깐 남았다가 0-0으로 지워질 때
+    fold_cleared가 잔재 카운트를 0-0으로 비운다 — 안 비우면 다음 타자의 도루가 출루로, 초구
+    사구·아웃이 볼넷·삼진으로 번진다(독립 리뷰)."""
+    on1 = (True, False, False)
+    on2 = (False, True, False)
+    steal_reads = twice(R(0, outs=1, balls=3, strikes=2),
+                        R(10, outs=1, balls=3, strikes=2, bases=on1),
+                        R(12, outs=1, bases=on1), R(22, outs=1, bases=on2))
+    steal_cues = [Cue(18, "slide", ""), Cue(19, "speech", "2루 도루 성공")]
+    assert [j.code for j in judge(steal_reads, steal_cues) if j.transition] == ["walk", "steal"]
+    hbp_reads = twice(R(0, balls=3, strikes=1), R(10, outs=1, balls=3, strikes=1),
+                      R(12, outs=1), R(22, outs=1, bases=on1))
+    hbp_cues = [Cue(18, "pitch_seen", ""), _view(19, "no_play")]
+    assert [j.code for j in judge(hbp_reads, hbp_cues) if j.transition] == ["out", "hbp"]
+
+
+def test_hit_through_rejects_non_gap_and_caught_fly():
+    """'5강을 갈라놓는'·'우중간을 갈라놓나 싶었는데 잡았습니다'는 1사 득점 적시타가 아니다
+    (독립 리뷰)."""
+    on3 = (False, False, True)
+    reads = twice(R(92, inning=1, outs=1, balls=2, bases=on3),
+                  R(128, inning=1, half="bot", away=1))
+    play = [Cue(97.3, "pitch_seen", ""), _view(97.8, "in_play")]
+    s1 = Cue(100, "speech", "유격수 땅볼, 3루 주자 홈으로 들어옵니다. 올 시즌 5강을 갈라놓는 타점.")
+    s2 = Cue(100, "speech",
+             "우중간을 완전히 갈라놓나 싶었는데 중견수가 쫓아가서 잡았습니다! 3루 주자 홈으로!")
+    assert [j.code for j in judge(reads, play + [s1]) if j.transition] == ["out"]
+    assert [j.code for j in judge(reads, play + [s2]) if j.transition] == ["out"]
+
+
+def test_back_to_back_walk_then_hbp_keeps_both_in_order():
+    """연속 4사구(3볼 볼넷 직후 다음 타자 사구)에서 뒤 타자의 '사구'·'몸에 맞는 공' 말이
+    앞 타자 3볼 볼넷을 사구로 덮어쓰고 연쇄로 뒤 타자를 볼넷으로 바꾸는 버그 회귀 테스트
+    (조정용·PO 2차전·준PO 1차전·KS 1차전 실측)."""
+    on1 = (True, False, False)
+    on12 = (True, True, False)
+    full = (True, True, True)
+    reads = twice(R(572, inning=5, half="bot", outs=2, balls=3, strikes=1, bases=on1),
+                  R(579, inning=5, half="bot", outs=2, bases=on12),
+                  R(588, inning=5, half="bot", outs=2, bases=full))
+    cues = [
+        Cue(570, "speech", "3:1의 볼카운트입니다. 볼넷이에요."),
+        Cue(576.2, "no_swing", "[관절] 타자가 공을 그냥 보냄"),
+        Cue(576.2, "pitch_seen", ""),
+        _view(578.6, "no_play"),
+        Cue(580, "speech", "초구에 맞았습니다. 연속 4사구."),
+        Cue(583.1, "pitch_seen", ""),
+        _view(586.1, "no_play"),
+    ]
+    got = [j for j in judge_checked(reads, cues) if j.transition is not None]
+    assert [(j.code, j.detail["check"]) for j in got] == [
+        ("walk", "confirmed"), ("hbp", "confirmed")]
+    # 같은 조각에 볼넷과 사구 말이 함께 나오거나 볼넷 말 없이 사구 말만 있으면 3볼 사구로 유지
+    reads_hbp = twice(R(100, balls=3, strikes=1), R(110, bases=on1))
+    same_seg = [Cue(105, "speech", "볼넷 위기에서 몸에 맞는 공이 나왔습니다!"),
+                _view(106, "no_play")]
+    assert [j.code for j in judge_checked(reads_hbp, same_seg) if j.transition] == ["hbp"]
+    only_hbp = [Cue(105, "speech", "몸에 맞는 공으로 출루합니다."), _view(106, "no_play")]
+    assert [j.code for j in judge_checked(reads_hbp, only_hbp) if j.transition] == ["hbp"]
+    # 앞 타석의 오래된 볼넷 말(tr.before.t - ASR_LEAD 이전)은 현 타석 3볼 사구를 가리지 않는다
+    old_walk = [Cue(85, "speech", "앞 타자가 볼넷으로 나갔습니다."),
+                Cue(105, "speech", "몸에 맞는 공입니다."), _view(106, "no_play")]
+    assert [j.code for j in judge_checked(reads_hbp, old_walk) if j.transition] == ["hbp"]
+    # 투구 전 볼넷 경고 멘트·앞 타자 볼넷 코멘트 뒤에 투구 안의 실제 3볼 사구는 hbp 유지(독립 리뷰)
+    warn_cues = [Cue(101, "speech", "볼넷을 주면 안 되거든요"), _view(106, "no_play"),
+                 Cue(108, "speech", "아, 몸에 맞는 공입니다!")]
+    assert [j.code for j in judge_checked(reads_hbp, warn_cues) if j.transition] == ["hbp"]
+    # 앞쪽 오래된 볼넷 말이 near에 남아 있어도 이 타석 범위의 볼넷 말을 가리지 않는다(독립 리뷰)
+    reads_wide = twice(R(112, balls=3, strikes=2), R(120, bases=on1))
+    cues_wide = [Cue(100, "speech", "앞 이닝에도 볼넷이 있었죠"),
+                 Cue(113, "speech", "풀카운트 볼넷으로 걸어나갑니다"),
+                 _view(118, "no_play"),
+                 Cue(126, "speech", "다음 타자 초구 몸에 맞는 공입니다")]
+    assert [j.code for j in judge_checked(reads_wide, cues_wide) if j.transition] == ["walk"]
+    # _merge_split으로 병합된 전이는 _check_play가 v로 통째 치환해 아웃·주자 변화를 잃지 않는다
+    dp_reads = [R(90, outs=0, bases=on1, strikes=2), R(100, outs=1, bases=on1), R(112, outs=2)]
+    dp_cues = [_view(97, "no_play"), Cue(98, "speech", "앞 타자 삼진에 이어 병살입니다")]
+    dp_got = [j for j in judge_checked(dp_reads, dp_cues, min_repeat=1) if j.transition]
+    assert len(dp_got) == 1 and dp_got[0].transition.outs_made == 2
+
+
+def test_two_strike_no_play_is_strikeout_even_when_next_batter_count_is_not_reset():
+    """2스트라이크에서 주자 그대로·무득점 1아웃 + 공이 안 맞음(no_play/no_swing)이면
+    다음 타자 카운트가 이미 1-2 등으로 진행되어 count_reset=False여도 삼진이다
+    (준PO 3차전 0-2→1-2, PO 5차전 1-2→1-2 실측)."""
+    on1 = (True, False, False)
+    j = one(R(772, inning=7, half="bot", outs=1, balls=0, strikes=2, bases=on1),
+            R(790, inning=7, half="bot", outs=2, balls=1, strikes=2, bases=on1),
+            [Cue(774.1, "pitch_seen", ""), _view(778.3, "no_play")])
+    assert j.code == "strikeout"
+    j2 = one(R(1004, inning=9, outs=1, balls=1, strikes=2, bases=(False, True, False)),
+             R(1018, inning=9, outs=2, balls=1, strikes=2, bases=(False, True, False)),
+             [Cue(1008.1, "no_swing", ""), Cue(1008.1, "pitch_seen", "")])
+    assert j2.code == "strikeout" and j2.detail.get("looking") is True
+
+
+def test_under_two_strikes_swing_and_k_speech_with_view_unknown_is_strikeout():
+    """2스트라이크 미만(1-1)에서 관절이 투구 뒤 화면을 못 가렸더라도(view_unknown, in_play 아님)
+    스윙과 이 타석 범위의 '삼진' 해설이 둘 다 있으면 삼진이다(2025 준PO 1차전 3회말 실측)."""
+    reads = twice(R(538, inning=3, half="bot", outs=1, balls=1, strikes=1),
+                  R(548, inning=3, half="bot", outs=2, balls=2, strikes=2))
+    cues = [Cue(540, "speech", "2타자 연속 3진"), Cue(541.5, "swing", ""),
+            Cue(541.5, "pitch_seen", ""), _view(542.5, "view_unknown")]
+    assert [j.code for j in judge_checked(reads, cues) if j.transition] == ["strikeout"]
+    # 공이 맞아 나간 화면(in_play)이 있으면 삼진이 아니다
+    in_play_cues = [Cue(540, "speech", "2타자 연속 3진"), Cue(541.5, "swing", ""),
+                    Cue(541.5, "pitch_seen", ""), _view(542.5, "in_play")]
+    assert [j.code for j in judge_checked(reads, in_play_cues) if j.transition] == ["out"]
+    # 받아쓰기 '3제도로 물러납니다'·'삼제도로 돌려세웁니다'도 삼진 콜로 인식
+    misheard = [Cue(540, "speech", "3제도로 물러납니다"), Cue(541.5, "swing", ""),
+                Cue(541.5, "pitch_seen", ""), _view(542.5, "no_play")]
+    assert [j.code for j in judge_checked(reads, misheard) if j.transition] == ["strikeout"]
+    # 독립 리뷰 5건 회귀 테스트:
+    # 1) count_reset=False 멀티 투구(타자 A 타구 아웃 + 타자 B no_play/no_swing)는 삼진 아님
+    on1 = (True, False, False)
+    multi = [Cue(774, "swing", ""), Cue(774, "pitch_seen", ""), _view(776, "in_play"),
+             Cue(786, "no_swing", ""), Cue(786, "pitch_seen", ""), _view(788, "no_play")]
+    assert one(R(772, outs=1, balls=0, strikes=2, bases=on1),
+               R(790, outs=2, balls=1, strikes=2, bases=on1), multi).code == "out"
+    # 2) in_play가 있는데 뒤 투구 no_swing이 took으로 잡혀도 루킹 삼진 아님
+    took_inplay = [Cue(102, "swing", ""), Cue(102, "pitch_seen", ""), _view(105, "in_play"),
+                   Cue(114, "no_swing", ""), Cue(114, "pitch_seen", ""), _view(118, "no_play")]
+    assert one(R(100, outs=0, balls=0, strikes=2),
+               R(116, outs=1, balls=1, strikes=2), took_inplay).code == "out"
+    # 3) 스윙 직후 짝 화면이 tr.t 뒤 IN_PLAY이면 삼진 아님
+    late_inplay = [Cue(101, "speech", "앞 타석 삼진으로 물러났던 타자"),
+                   Cue(104.5, "swing", ""), Cue(104.5, "pitch_seen", ""), _view(109, "in_play")]
+    assert one(R(100, inning=3, outs=2, strikes=1),
+               R(107, inning=3, half="bot"), late_inplay).code == "out"
+    # 4) VIEW_UNKNOWN 완화 경로에서는 tr.before.t 이전 앞 타석 삼진 해설을 역추적하지 않음
+    prev_k = [Cue(530, "speech", "루킹 삼진입니다 원아웃"),
+              Cue(541, "swing", ""), Cue(541, "pitch_seen", ""), _view(543, "view_unknown")]
+    assert one(R(536, outs=1, strikes=1), R(548, outs=2), prev_k).code == "out"
+    # 5) VIEW_UNKNOWN 뒤 14초 리플레이 후 점수판 반영이어도 view_unknown 시각 기준으로 스윙 탐색
+    long_rep = [Cue(540, "speech", "2타자 연속 3진"),
+                Cue(541.5, "swing", ""), Cue(541.5, "pitch_seen", ""), _view(542.5, "view_unknown")]
+    assert one(R(538, outs=1, balls=1, strikes=1), R(556, outs=2), long_rep).code == "strikeout"
+    # 6) VIEW_UNKNOWN 완화 경로에서 tr.t 뒤 다음 반 이닝 선두 타자 삼진 말은 받지 않음(KS1 실측)
+    next_half_k = [Cue(598.7, "swing", ""), Cue(598.7, "pitch_seen", ""),
+                   _view(599.1, "view_unknown"),
+                   Cue(620.0, "speech", "헛스윙. 3구 3진. 선두 타자 최영우를 3진 처리합니다.")]
+    assert one(R(593, outs=2, balls=1, strikes=1),
+               R(615, half="bot", strikes=1), next_half_k).code == "out"
+
+
+def test_merged_rbi_hit_in_zero_out_and_same_half_without_third():
+    """합쳐진 득점 전이에서 적시타 복원(실측 2건) 및 독립 리뷰 오탐 차단:
+    1) 무사 득점 뒤 반 이닝 종료 + 적시타 해설(2025 준PO 6회말 — 타구 1초 뒤 진행 중 카운트 첫 판독)
+    2) 같은 반 이닝 1·2루 주자만 있는 1득점 + 1아웃 합쳐짐 + 적시타 해설(PO 4차전 7회말)
+    3) 무사 병살 1득점 + 새 반 이닝 안타 말, 주자 0명 합쳐짐, 아웃→안타 순서는 out 유지."""
+    on12 = (True, True, False)
+    on13 = (True, False, True)
+    on2 = (False, True, False)
+    on1 = (True, False, False)
+    # 1) 무사 득점 뒤 반 이닝 종료
+    r0 = twice(R(498, inning=6, half="bot", outs=0, balls=1, strikes=1, bases=on12, home=1),
+               R(549, inning=7, half="top", outs=2, balls=3, strikes=2, home=2))
+    c0 = [Cue(496.7, "pitch_seen", ""), _view(497.0, "in_play"),
+          Cue(530.0, "speech", "디아즈의 적시타. 스코어는 2:0")]
+    assert [j.code for j in judge_checked(r0, c0) if j.transition] == ["reach"]
+    # 무사 1·3루 병살타 1득점 + 새 반 이닝 선두타자 안타 말은 out 유지(독립 리뷰)
+    r_dp = twice(R(100, inning=4, outs=0, bases=on13),
+                 R(148, inning=4, half="bot", outs=0, bases=on1, away=1))
+    c_dp = [Cue(104, "pitch_seen", ""), _view(105, "in_play"),
+            Cue(107, "speech", "유격수 잡아서 2루, 1루까지 병살타! 3루 주자 홈을 밟습니다."),
+            Cue(142, "speech", "4회말 선두타자 좌익수 앞 안타로 출루합니다!")]
+    assert [j.code for j in judge_checked(r_dp, c_dp) if j.transition] == ["out"]
+    # 2) 같은 반 이닝 3루 주자 없는 1득점 + 1아웃 합쳐짐 + 적시타 해설
+    r3 = twice(R(915, inning=7, half="bot", outs=1, bases=on2, away=2, home=1),
+               R(955, inning=7, half="bot", outs=2, balls=1, strikes=2, bases=on1, away=2, home=2))
+    c3 = [Cue(926.4, "pitch_seen", ""), _view(927.2, "in_play"),
+          Cue(940.0, "speech", "동점 적시타를 만들어냅니다")]
+    assert [j.code for j in judge_checked(r3, c3) if j.transition] == ["reach"]
+    # 주자 0명이거나 첫 타석 땅볼 아웃 뒤 다음 타석 적시타 해설은 out 유지(독립 리뷰)
+    r_empty = twice(R(100, inning=5, outs=0), R(145, inning=5, outs=1, bases=on1, away=1))
+    c_empty = [Cue(104, "pitch_seen", ""), _view(105, "in_play"),
+               Cue(137, "speech", "중전 적시타, 1점 선취!")]
+    assert [j.code for j in judge_checked(r_empty, c_empty) if j.transition] == ["out"]
+    r_order = twice(R(100, inning=7, half="bot", outs=1, bases=on2, away=2, home=1),
+                    R(135, inning=7, half="bot", outs=2, bases=on1, away=2, home=2))
+    c_order = [Cue(104, "pitch_seen", ""), _view(105, "in_play"),
+               Cue(107, "speech", "2루수 땅볼 아웃, 주자는 3루까지 진루합니다."),
+               Cue(124, "pitch_seen", ""), _view(125, "in_play"),
+               Cue(127, "speech", "우익수 앞 적시타!")]
+    assert [j.code for j in judge_checked(r_order, c_order) if j.transition] == ["out"]
+
+
+def test_merged_strikeout_with_walk_or_reach_and_half_change_dts():
+    """1) 출루·득점이 섞인 합쳐진 전이(not one_play)라도 구간 내 IN_PLAY가 없고 관측된 투구가
+    스윙+no_play+삼진 해설이면 삼진(2025 KS 3차전 6회초, KS 4차전 5회초 실측).
+    2) 반 이닝 종료(half_change) 2스트라이크 낫아웃은 이닝 사이 화면이 길어 near(20초) 앞인
+    직전 상태 덮는 조각('넛 아웃' 포함)에서도 낫아웃 아웃으로 판정(2025 PO 1차전 7회초 실측)."""
+    on2, on12, full = (False, True, False), (True, True, False), (True, True, True)
+    r_k1 = twice(R(450, inning=6, outs=1, balls=1, strikes=2, bases=on2),
+                 R(463, inning=6, outs=2, bases=on12))
+    c_k1 = [Cue(450, "speech", "1볼 2스트라이크. 이렇게 삼진아웃."),
+            Cue(452.1, "swing", ""), Cue(452.1, "pitch_seen", ""), _view(455.9, "no_play")]
+    assert [j.code for j in judge_checked(r_k1, c_k1) if j.transition] == ["strikeout"]
+    # 구간 내 IN_PLAY 타구 화면이 섞여 있으면 삼진으로 단정하지 않고 out 유지
+    c_k1_hit = [*c_k1, _view(451.0, "in_play")]
+    assert [j.code for j in judge_checked(r_k1, c_k1_hit) if j.transition] == ["out"]
+    r_k2 = twice(R(775, inning=5, outs=1, bases=full, away=3, home=7),
+                 R(810, inning=5, outs=2, balls=1, strikes=1, bases=full, away=4, home=7))
+    c_k2 = [Cue(800, "speech", "스윙 삼진. 큰 고비를 넘겼습니다."),
+            Cue(802.2, "swing", ""), Cue(802.2, "pitch_seen", ""), _view(803.3, "no_play")]
+    assert [j.code for j in judge_checked(r_k2, c_k2) if j.transition] == ["strikeout"]
+    # 반 이닝 종료 2스트라이크 낫아웃(31초 간격, '넛 아웃')
+    r_dts = twice(R(966, inning=7, outs=2, balls=1, strikes=2),
+                  R(991, inning=8, outs=0))
+    c_dts = [Cue(960, "speech", "떨어지는 건 결국 참지 못했고, 넛 아웃 사이드로."),
+             Cue(967.4, "swing", ""), Cue(967.4, "pitch_seen", ""), _view(967.7, "in_play")]
+    got = [j for j in judge_checked(r_dts, c_dts) if j.transition]
+    assert len(got) == 1 and got[0].code == "dropped_third_strike" and got[0].detail["out"] is True
+    # 독립 리뷰 회귀 테스트:
+    # 1) NO_PLAY가 함께 있는 반 이닝 종료 낫아웃이 직전 상태 덮는 조각에 있어도 judge_checked 유지
+    r_dts_np = twice(R(100, inning=7, outs=2, balls=1, strikes=2), R(140, inning=7, half="bot"))
+    c_dts_np = [_view(104, "no_play"), Cue(95, "speech", "넛 아웃! 1루 송구 아웃"),
+                Cue(105, "speech", "이닝이 끝납니다")]
+    assert [j.code for j in judge_checked(r_dts_np, c_dts_np) if j.transition] == [
+        "dropped_third_strike"]
+    # 2) 건너뛴 반 이닝 65초 뒤 낫아웃 해설은 앞 이닝 3아웃을 낫아웃으로 오염시키지 않음
+    r_skip = twice(R(100, inning=5, outs=2, balls=2, strikes=2), R(220, inning=6, outs=0))
+    c_skip = [Cue(104, "no_swing", ""), Cue(104, "pitch_seen", ""), _view(105, "no_play"),
+              Cue(106, "speech", "루킹 삼진"), Cue(165, "speech", "낫아웃! 1루 송구 아웃")]
+    assert [j.code for j in judge_checked(r_skip, c_skip) if j.transition] == ["strikeout"]
+    # 3) 합쳐진 전이에서 no_play 뒤 35초 지난 삼진 회상 멘트 및 낫아웃 동반 조각은 삼진 아님
+    on1 = (True, False, False)
+    r_late = twice(R(100, inning=3, outs=0), R(145, inning=3, outs=1, bases=on1))
+    c_late = [Cue(104, "swing", ""), Cue(104, "pitch_seen", ""), _view(105, "no_play"),
+              Cue(130, "speech", "땅볼 아웃으로 1사 1루"),
+              Cue(140, "speech", "앞선 타석 삼진이었던 다음 타자입니다")]
+    assert [j.code for j in judge_checked(r_late, c_late) if j.transition] == ["out"]
+    r_dts_m = twice(R(100, inning=4, outs=0), R(130, inning=4, outs=1, bases=on1))
+    c_dts_m = [Cue(124, "swing", ""), Cue(124, "pitch_seen", ""), _view(125, "no_play"),
+               Cue(122, "speech", "스윙 삼진, 낫아웃으로 1루 살아 나갑니다")]
+    assert [j.code for j in judge_checked(r_dts_m, c_dts_m) if j.transition] == ["out"]
+
+
+def _plays(reads, cues, finished=True):
+    return [j for j in judge_checked(reads, cues, finished=finished) if j.transition is not None]
+
+
+def test_recording_shows_the_result_right_after_the_pitch():
+    """녹화본은 점수판이 바뀐 때(다시보기 뒤 — 2025 플레이오프 4차전 앞 10분 중앙값 8.5초, 길게는
+    30초 늦음)가 아니라 그 공 뒤 화면 + 3초에 결과를 띄운다. 그 뒤에 다른 공을 던졌거나, 20초 넘게
+    당겨야 하거나, 점수판이 그 공의 화면 도중에 바뀌었으면 당기지 않는다."""
+    on2 = (False, True, False)
+    hit = [Cue(4, "pitch_seen", ""), _view(5, "in_play")]
+    (j,) = _plays(twice(R(0, inning=2), R(20, inning=2, bases=on2)), hit)
+    assert (j.code, j.detail["play_t"]) == ("reach", 8.0)
+    later = hit + [Cue(12, "pitch_seen", "")]
+    (j,) = _plays(twice(R(0, inning=2), R(20, inning=2, bases=on2)), later)
+    assert "play_t" not in j.detail
+    (j,) = _plays(twice(R(0, inning=2), R(30, inning=2, bases=on2)), hit)
+    assert "play_t" not in j.detail
+    # 화면에 싣는 시각만 당기고 id(카드 캐시 키)는 판정 시각 그대로
+    reads = twice(R(0, inning=2), R(20, inning=2, bases=on2))
+    shown = to_relay_events(_plays(reads, hit), use_play_time=True)
+    (e,) = [e for e in shown if e.kind == "result"]
+    assert (e.t, e.id) == (8, "v200")
+    (e,) = [e for e in to_relay_events(_plays(reads, hit)) if e.kind == "result"]
+    assert e.t == 20
+
+
+def test_stale_scoreboard_between_the_pitch_and_the_new_state_is_dropped():
+    """당겨 띄운 결과 뒤에 카운트만 지운 판독(직전 상태 그대로)이 있으면 화면 점수판이
+    되돌아간다 — 뺀다."""
+    from app.domain.video_judge import drop_stale_states, state_events
+    reads = twice(R(0, inning=2, balls=2, strikes=1), R(10, inning=2),
+                  R(20, inning=2, bases=(True, False, False)))
+    js = _plays(reads, [Cue(4, "pitch_seen", ""), _view(5, "in_play")])
+    assert [j.detail.get("play_t") for j in js] == [8.0]
+    states = state_events(stabilize(reads))
+    assert [s.t for s in states] == [0, 10, 20]
+    assert [s.t for s in drop_stale_states(states, js)] == [0, 20]
+
+
+def test_hit_kind_from_where_the_lone_batter_ends_up():
+    """베이스가 빈 채로 타자 혼자 나가면 도착한 베이스가 몇 루타다. 점수판은 뛰는 타자를 1루에 먼저
+    찍고 몇 초 뒤 2루로 옮긴다(2024 한국시리즈 2차전 '2루까지' 2루타가 '1루타'로) — 새 투구 없이
+    15초 안에 그 타자 혼자 다음 베이스로 가면 같은 안타다. 주자가 있었으면 말하지 않는다."""
+    hit = [Cue(4, "pitch_seen", ""), _view(5, "in_play")]
+    on1, on2 = (True, False, False), (False, True, False)
+    (j, *_) = _plays(twice(R(0), R(20, bases=on1), R(26, bases=on2)), hit)
+    assert (j.code, j.detail["hit_bases"]) == ("reach", 2)
+    pitched = hit + [Cue(23, "pitch_seen", "")]
+    (j, *_) = _plays(twice(R(0), R(20, bases=on1), R(26, bases=on2)), pitched)
+    assert j.detail["hit_bases"] == 1
+    (j,) = _plays(twice(R(0), R(20, bases=(False, False, True))), hit)
+    assert j.detail["hit_bases"] == 3
+    (e,) = [e for e in to_relay_events([j]) if e.kind == "result"]
+    assert e.text.startswith("3루타") and e.detail["hit_bases"] == 3
+    (j,) = _plays(twice(R(0, bases=on1), R(20, bases=(True, True, False))), hit)
+    assert "hit_bases" not in j.detail
+
+
+def test_hit_kind_review_guards():
+    """독립 리뷰 — 1루 → 3루로 한 번에 바뀌면(2루 판독 누락) 어디서 멈췄는지 모른다. 실책 말·
+    3볼 스윙 출루(체크스윙 볼넷일 수 있음)는 안타가 아니다. 새 상태 모양과 안 맞는 '2루타'
+    말(1루 → 1·2루)은 다른 타석 말이다. 실시간은 타자가 더 뛸 수 있는 15초가 지나기 전엔
+    라벨을 미룬다."""
+    hit = [Cue(4, "pitch_seen", ""), _view(5, "in_play")]
+    on1, on2, on3 = (True, False, False), (False, True, False), (False, False, True)
+    (j, *_) = _plays(twice(R(0), R(20, bases=on1), R(26, bases=on3)), hit)
+    assert "hit_bases" not in j.detail
+    err = hit + [Cue(8, "speech", "유격수 실책! 타자 주자 1루에 살아 나갑니다")]
+    (j,) = _plays(twice(R(0), R(20, bases=on1)), err)
+    assert "hit_bases" not in j.detail
+    said = hit + [Cue(2, "speech", "앞 타석에서 2루타를 쳤던 김도영입니다")]
+    (j,) = _plays(twice(R(0, bases=on1), R(20, bases=(True, True, False))), said)
+    assert "hit_bases" not in j.detail
+    (j, *_) = _plays(twice(R(0), R(20, bases=on1), R(26, bases=on2)), hit, finished=False)
+    assert "hit_bases" not in j.detail
+    (j, *_) = _plays(twice(R(0), R(20, bases=on1), R(26, bases=on2), R(40, bases=on2, balls=1)),
+                     hit, finished=False)
+    assert j.detail["hit_bases"] == 2
+
+
+def test_play_time_review_guards():
+    """독립 리뷰 — 그 화면의 공이 직전 상태 전에 던진 것이면 당기지 않는다(관절이 결정구를 놓침).
+    점수판이 아웃을 먼저, 득점을 뒤에 올린 희생플라이는 새 상태가 처음 보일 때까지의 중간
+    상태를 뺀다."""
+    from app.domain.video_judge import drop_stale_states, state_events
+    reads = twice(R(0, balls=2, strikes=1), R(10, balls=2, strikes=2), R(29, outs=1))
+    early = [Cue(7, "shot_start", ""), Cue(8, "pitch_seen", ""), _view(10.03, "no_play")]
+    (j,) = _plays(reads, early)
+    assert "play_t" not in j.detail
+    on3 = (False, False, True)
+    reads = twice(R(0, outs=1, bases=on3), R(20, outs=2, bases=on3), R(30, outs=2, away=1))
+    cues = [Cue(4, "pitch_seen", ""), _view(5, "in_play"),
+            Cue(9, "speech", "희생플라이 3루 주자 홈인")]
+    js = _plays(reads, cues)
+    shifted = [j for j in js if "play_t" in j.detail]
+    assert shifted and all(j.detail["play_t"] < 20 for j in shifted)
+    kept = [s.t for s in drop_stale_states(state_events(stabilize(reads)), js)]
+    assert 20 not in kept and 30 in kept
+
+
+def test_pitcher_change_said_in_commentary():
+    """해설의 투수 교체 말투(받아쓰기 전체 83곳) — 경기 앞 선발 소개와 코치의 마운드 방문은
+    아니다."""
+    from app.domain.video_judge import _pitcher_in_said
+    for said in ("주자 1, 2루에 놓고 김서현이 마운드에 올라왔습니다",
+                 "그리고 지금은 마운드 위에 황준서가 있습니다",
+                 "정우주 선수가 오늘 경기 선발로의 등판을 마무리했습니다",
+                 "양창섭이 마운드에서 내려오고 있습니다",
+                 "염경엽 감독은 유영찬 선수를 마운드에 올렸습니다"):
+        assert _pitcher_in_said(said), said
+    for said in ("투수코치가 마운드에 올라갑니다", "마운드 옆쪽 느린 땅볼",
+                 "삼성 마운드가 좀 안 풀리는 느낌입니다", "시즌 15경기 10번 선발 등판했고요",
+                 # 독립 리뷰 — 방문(부사·쉼표·'님'·포수)과 회상
+                 "투수코치가 다시 마운드에 올라왔습니다", "이강철 감독, 직접 마운드에 올라왔습니다",
+                 "코치님이 마운드에 올라왔습니다", "포수 박동원이 마운드에 올라왔습니다",
+                 "1회 마운드에 올라왔을 때보다 구속이 좋습니다"):
+        assert not _pitcher_in_said(said), said
+    reads = twice(R(0, inning=1), R(20, inning=1, bases=(True, False, False)))
+    cues = [Cue(4, "pitch_seen", ""), _view(5, "in_play"),
+            Cue(2, "speech", "두 달여 만에 마운드에 올라와 있는 후라도"),
+            Cue(40, "speech", "김서현이 마운드에 올라왔습니다")]
+    assert [j.t for j in judge_checked(reads, cues) if j.kind == "sub"] == [40]
