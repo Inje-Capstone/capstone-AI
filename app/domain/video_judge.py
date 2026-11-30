@@ -1509,10 +1509,34 @@ def judge(
         if own is not None:
             j.detail["pitch_t"] = own.t
     _apply_k_marks(out, cues, stable, finished, readings)
+    order = {id(tr): i for i, tr in enumerate(trs)}
+    last_read = max((r.t for r in readings), default=0.0)
+    for j in out:
+        shown = play_time(j, cues)
+        if shown is not None:
+            j.detail["play_t"] = round(shown, 1)
+        # 루타 표시는 안타일 때만 — 실책 말이 있거나 3볼 스윙 출루(체크스윙 볼넷일 수 있음)면
+        # 안 한다(독립 리뷰). 실시간은 뛰는 타자가 더 갈 수 있는 BATTER_RUN_SEC가 지나기 전엔 미룬다
+        tr_ = j.transition
+        said = ([c for c in cues if c.kind == "speech" and tr_.before.t <= c.t <= tr_.t]
+                if tr_ is not None else [])
+        settled = finished or (tr_ is not None and last_read >= tr_.t + BATTER_RUN_SEC)
+        if (j.code == "reach" and tr_ is not None and settled and "observed" not in j.detail
+                and not _speech(said, *NOT_HIT)):
+            i = order.get(id(tr_))
+            later = trs[i + 1:] if i is not None else []
+            reached = (reached_base(tr_, later, cues)
+                       or _hit_bases_said(tr_, cues))
+            if reached:
+                j.detail["hit_bases"] = reached
+    # 투수 교체는 첫 플레이 뒤부터 — 경기 앞 선발 소개('마운드에 올라와 있는 후라도')는
+    # 교체가 아니다
+    first_play = min((j.t for j in out if j.transition is not None), default=float("inf"))
     seen_change: list[float] = []
     for c in sorted(cues, key=lambda c: c.t):
         is_change = c.kind == "pitching_change" or (
-            c.kind == "speech" and "투수" in c.text and "교체" in c.text
+            c.kind == "speech" and (("투수" in c.text and "교체" in c.text)
+                                    or (c.t >= first_play and _pitcher_in_said(c.text)))
         )
         if is_change and all(abs(c.t - s) > 60 for s in seen_change):
             seen_change.append(c.t)
@@ -1525,6 +1549,106 @@ def judge(
     for j in out:
         _balk_kind(j, cues)
     return sorted(out, key=lambda j: j.t)
+
+
+# 녹화본 화면에서 결과를 띄우는 시각 — 점수판이 바뀐 때(다시보기 뒤라 투구보다 중앙값 8.5초, 길게는
+# 30초 늦다, 2025 플레이오프 4차전 앞 10분)가 아니라 그 공 뒤 화면이 시작되고 이만큼 뒤
+REVEAL_SEC = 3.0
+# 이보다 많이 당기지 않는다 — 관절이 결정구 화면을 놓치면 앞 공 화면이 잡혀 결과가 공보다 먼저 뜬다
+# (전 재료: 20초 넘게 당긴 57건 중 8건이 그 칸 시작보다 앞, 20초 안은 545건 중 34건 — 그중 반은
+# 0~2초 차이로 판정이 다음 칸에 늦게 넘어온 것)
+MAX_SHIFT_SEC = 20.0
+# 투수 교체 해설 — '마운드에 올라왔습니다'·'마운드 위에 황준서가 있습니다'·'등판을 마무리'·
+# '마운드에서 내려갑니다'(받아쓰기 전체 2026-11-30, 83곳). 코치·감독의 마운드 방문은 아니다
+PITCHER_IN = re.compile(
+    r"마운드(?:에|를|가|에서)?\s*[^.!?]{0,14}?(?:올라왔|올라와\s*있|올랐|오르게|올렸|넘겼|이어받|지키게|"
+    r"교체|바뀌었|내려[가갔오와])"
+    r"|마운드\s*위에는?\s*[^.!?]{0,14}?(?:있습니다|서\s*있)|등판을\s*마무리")
+# 코치·감독·포수가 '올라왔다/올라간다'(방문)와 '올라왔을 때·올랐던'(회상)은 교체가 아니다.
+# 감독이 투수를 '올렸다'(타동사)는 교체다(독립 리뷰: '투수코치가 다시 마운드에…'·
+# '포수 박동원이…'가 교체로)
+MOUND_VISIT = re.compile(r"(?:코치|감독|포수)[^.!?]{0,20}?마운드[^.!?]{0,6}?올라(?:왔|와|갑|가|간)"
+                         r"|마운드에?\s*올라(?:왔을|온)\s*때|올라왔던|올랐던")
+
+
+def _pitcher_in_said(text: str) -> bool:
+    return bool(PITCHER_IN.search(text)) and not MOUND_VISIT.search(text)
+
+
+def play_time(j: "Judgment", cues: Sequence[Cue]) -> Optional[float]:
+    """녹화본에서 이 결과를 화면에 띄울 시각 — 그 공 뒤 화면 + REVEAL_SEC.
+    모르면 None(판정 시각 그대로).
+
+    한 플레이로 끝난 전이만: 여러 플레이가 합쳐진 전이(merged, 사람 수가 안 맞음, 1사 이하에서
+    반 이닝이 끝났는데 병살이 아님)는 첫 공에 띄우면 뒤 플레이의 아웃·득점까지 미리 보인다."""
+    tr = j.transition
+    # 점수판이 그 공의 화면 도중에 바뀌었으면(pitch_t) 이미 그 공에 붙어 있다
+    if (tr is None or j.kind == "sub" or j.detail.get("merged") or not one_play(tr)
+            or "pitch_t" in j.detail):
+        return None
+    if tr.half_change and tr.outs_made > 1 and j.code not in ("double_play", "triple_play"):
+        return None
+    view = _pitch_view(cues, tr)
+    # 그 화면의 공이 직전 상태가 보이기 전에 던진 것이면(화면이 직전 상태 판독 직후에 끝남) 결정구가
+    # 아니다 — 관절이 결정구를 놓쳤다(독립 리뷰: 2-2를 만든 공 화면에 삼진을 띄움)
+    if (view is None or view.t <= tr.before.t
+            or _view_of_earlier_pitch(cues, view, tr.before.t)):
+        return None
+    # 그 화면 뒤에 새 투구 화면·투구가 있으면 결정구는 그 뒤 공이다 — 앞 공 화면에 띄우면 결과가
+    # 공보다 먼저 뜬다(전 재료 검사: 판정 701건 중 140건이 그 칸 시작보다 앞)
+    if any(c.kind in (VIEW_START, PITCH_SEEN) and view.t < c.t <= tr.t for c in cues):
+        return None
+    shown = view.t + REVEAL_SEC
+    return shown if j.t - MAX_SHIFT_SEC <= shown < j.t else None
+
+
+BATTER_RUN_SEC = 15.0  # 점수판이 타자를 1루에 먼저 찍고 2루로 옮기기까지(KS2 187초 1루 → 194초 2루)
+
+
+def reached_base(tr: Transition, later: Sequence[Transition] = (),
+                 cues: Sequence[Cue] = ()) -> Optional[int]:
+    """베이스가 빈 채로 타자 혼자 나갔으면 도착한 베이스(1·2·3) — 1루타·2루타·3루타 모양.
+    주자가 있었으면 누가 어디로 갔는지 점수판만으로 못 가린다.
+
+    점수판은 뛰는 타자를 한 베이스씩 옮겨 찍는다 — 새 투구 없이 BATTER_RUN_SEC 안에 그 타자 혼자
+    다음 베이스로 가면 같은 안타다(2루타 5개가 '1루타'로, 2024 한국시리즈 2차전)."""
+    if tr.half_change or tr.outs_made or tr.runs or any(tr.before.bases):
+        return None
+    after = tr.after.bases
+    if sum(after) != 1:
+        return None
+    base, cur = after.index(True) + 1, tr
+    for nxt in later:
+        if nxt.t - tr.t > BATTER_RUN_SEC or nxt.half_change or nxt.outs_made or nxt.runs:
+            break
+        if any(c.kind in (VIEW_START, PITCH_SEEN) and cur.t < c.t <= nxt.t for c in cues):
+            break
+        b, a = nxt.before.bases, nxt.after.bases
+        if b == a:  # 카운트만 바뀜 — 다음 타자다
+            break
+        if not (sum(b) == 1 and sum(a) == 1 and b.index(True) == base - 1
+                and a.index(True) == base):
+            # 판독이 빠져 두 베이스를 한 번에 갔거나 다른 모양 — 어디서 멈췄는지 모른다(독립 리뷰:
+            # 1루 → 3루가 '1루타')
+            return None
+        base, cur = base + 1, nxt
+    return base
+
+
+def _hit_bases_said(tr: Transition, cues: Sequence[Cue]) -> Optional[int]:
+    """직전 상태가 보인 뒤 ~ 새 상태가 보일 때의 해설이 2루타·3루타라고 했나.
+    새 상태 모양이 그 베이스에 선 타자와 맞을 때만 — 타자가 2루면 1루가 비고, 3루면 1·2루가
+    빈다(독립 리뷰: 1루 → 1·2루에 앞 타석 '2루타' 말이 '2루타'로)."""
+    said = [c for c in cues if c.kind == "speech" and tr.before.t <= c.t <= tr.t]
+    a = tr.after.bases
+    if a[2] and not a[0] and not a[1] and _speech(said, "3루타", "쓰리베이스"):
+        return 3
+    if a[1] and not a[0] and _speech(said, "2루타", "투베이스"):
+        return 2
+    return None
+
+
+NOT_HIT = ("실책", "에러", "악송구", "포구 실수")
 
 
 def _in_progress_view(tr: Transition, cues: Sequence[Cue]) -> Optional[Cue]:
@@ -2078,13 +2202,30 @@ def state_events(stable: Sequence[Reading]) -> list[RelayEvent]:
     return out
 
 
+def drop_stale_states(states: Sequence[RelayEvent],
+                      judgments: Sequence[Judgment]) -> list[RelayEvent]:
+    """결과를 그 공 뒤 화면으로 당긴 판정(play_t)이 있으면, 그 시각부터 새 상태가 보이기 전까지의
+    점수판 상태는 뺀다 — 다시 읽힌 직전 상태·카운트만 지운 판독이라 당겨 띄운 결과를 되돌린다."""
+    # 끝은 새 상태가 처음 보인 때 — 점수판이 아웃을 먼저 올리고 득점을 뒤에 올린
+    # 전이(_merge_split)는 판정 시각이 앞 아웃 때라 그 사이 중간 상태가 결과를 되돌렸다
+    # (독립 리뷰: 희생플라이 1 → 0 → 1점)
+    spans = [(int(j.detail["play_t"]),
+              int(max(j.t, j.transition.after.t if j.transition is not None else j.t)))
+             for j in judgments if "play_t" in j.detail]
+    return [s for s in states if not any(a <= s.t < b for a, b in spans)]
+
+
 def merge_states(events: Sequence[RelayEvent], states: Sequence[RelayEvent]) -> list[RelayEvent]:
     """판정 이벤트 + 점수판 상태 — 시각순, 같은 시각이면 상태가 뒤(판정 변화량 다음 절댓값)."""
     return sorted([*events, *states], key=lambda e: (e.t, e.kind == KIND_STATE))
 
 
+HIT_TEXT = {1: "1루타", 2: "2루타", 3: "3루타"}
+
+
 def to_relay_events(
-    judgments: Sequence[Judgment], min_confidence: float = MIN_CONFIDENCE
+    judgments: Sequence[Judgment], min_confidence: float = MIN_CONFIDENCE,
+    use_play_time: bool = False,
 ) -> list[RelayEvent]:
     """판정 → RelayEvent. 확신도가 모자란 판정은 '상태만 반영하는 일반 결과'로 낮춘다.
 
@@ -2128,35 +2269,40 @@ def to_relay_events(
             "outs_made": tr.outs_made, "runs": tr.runs,
             "bases_after": _bases_list(tr.after.bases),
             "evidence": j.evidence, "confidence": round(j.confidence, 2), "source": "video",
+            **({"hit_bases": j.detail["hit_bases"]} if code == "reach" and j.detail.get("hit_bases")
+               else {}),
             **_check_extra(j), **_observed_extra(j),
         }
         base = dict(inning=tr.before.inning, half=tr.before.half)
-        label = _CODE_TEXT.get(code, code)
+        label = (HIT_TEXT[j.detail["hit_bases"]] if code == "reach" and j.detail.get("hit_bases")
+                 else _CODE_TEXT.get(code, code))
+        # 녹화본은 그 공 뒤 화면에 띄운다(play_time) — id는 판정 시각 그대로(카드 캐시 키)
+        at = int(j.detail.get("play_t", j.t)) if use_play_time else int(j.t)
         text = f"{label} (영상 판정, 확신도 {j.confidence:.2f})"
         if kind == "call" and code == "dropped_third_strike":
-            events.append(RelayEvent(id=f"v{n}c", t=int(j.t), kind="call", text=text,
+            events.append(RelayEvent(id=f"v{n}c", t=at, kind="call", text=text,
                                      detail={"call": code, **_check_extra(j)}, **base))
             result = "strikeout" if j.detail.get("out") else "dropped_third_strike_safe"
-            events.append(RelayEvent(id=f"v{n}", t=int(j.t), kind="result", text=text,
+            events.append(RelayEvent(id=f"v{n}", t=at, kind="result", text=text,
                                      detail={"result": result, **delta}, **base))
         elif kind == "call" and code in DIVE_RESULT:  # 카드는 call, 타석 끝은 result로
-            events.append(RelayEvent(id=f"v{n}c", t=int(j.t), kind="call", text=text,
+            events.append(RelayEvent(id=f"v{n}c", t=at, kind="call", text=text,
                                      detail={"call": code, **_check_extra(j)}, **base))
-            events.append(RelayEvent(id=f"v{n}", t=int(j.t), kind="result", text=text,
+            events.append(RelayEvent(id=f"v{n}", t=at, kind="result", text=text,
                                      detail={"result": DIVE_RESULT[code], **delta}, **base))
         elif kind == "call" and code == "infield_fly":
-            events.append(RelayEvent(id=f"v{n}c", t=int(j.t), kind="call", text=text,
+            events.append(RelayEvent(id=f"v{n}c", t=at, kind="call", text=text,
                                      detail={"call": code, **_check_extra(j)}, **base))
-            events.append(RelayEvent(id=f"v{n}", t=int(j.t), kind="result", text=text,
+            events.append(RelayEvent(id=f"v{n}", t=at, kind="result", text=text,
                                      detail={"result": "infield_fly", **delta}, **base))
         elif kind == "call":
-            events.append(RelayEvent(id=f"v{n}", t=int(j.t), kind="call", text=text,
+            events.append(RelayEvent(id=f"v{n}", t=at, kind="call", text=text,
                                      detail={"call": code, **delta, **_call_extra(j)}, **base))
         elif kind == "steal":
             extra = {"caught": True} if j.detail.get("caught") else {"base": j.detail.get("base")}
-            events.append(RelayEvent(id=f"v{n}", t=int(j.t), kind="steal", text=text,
+            events.append(RelayEvent(id=f"v{n}", t=at, kind="steal", text=text,
                                      detail={**extra, **delta}, **base))
         else:
-            events.append(RelayEvent(id=f"v{n}", t=int(j.t), kind="result", text=text,
+            events.append(RelayEvent(id=f"v{n}", t=at, kind="result", text=text,
                                      detail={"result": code, **delta}, **base))
     return events

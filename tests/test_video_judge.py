@@ -3159,3 +3159,127 @@ def test_merged_strikeout_with_walk_or_reach_and_half_change_dts():
     c_dts_m = [Cue(124, "swing", ""), Cue(124, "pitch_seen", ""), _view(125, "no_play"),
                Cue(122, "speech", "스윙 삼진, 낫아웃으로 1루 살아 나갑니다")]
     assert [j.code for j in judge_checked(r_dts_m, c_dts_m) if j.transition] == ["out"]
+
+
+def _plays(reads, cues, finished=True):
+    return [j for j in judge_checked(reads, cues, finished=finished) if j.transition is not None]
+
+
+def test_recording_shows_the_result_right_after_the_pitch():
+    """녹화본은 점수판이 바뀐 때(다시보기 뒤 — 2025 플레이오프 4차전 앞 10분 중앙값 8.5초, 길게는
+    30초 늦음)가 아니라 그 공 뒤 화면 + 3초에 결과를 띄운다. 그 뒤에 다른 공을 던졌거나, 20초 넘게
+    당겨야 하거나, 점수판이 그 공의 화면 도중에 바뀌었으면 당기지 않는다."""
+    on2 = (False, True, False)
+    hit = [Cue(4, "pitch_seen", ""), _view(5, "in_play")]
+    (j,) = _plays(twice(R(0, inning=2), R(20, inning=2, bases=on2)), hit)
+    assert (j.code, j.detail["play_t"]) == ("reach", 8.0)
+    later = hit + [Cue(12, "pitch_seen", "")]
+    (j,) = _plays(twice(R(0, inning=2), R(20, inning=2, bases=on2)), later)
+    assert "play_t" not in j.detail
+    (j,) = _plays(twice(R(0, inning=2), R(30, inning=2, bases=on2)), hit)
+    assert "play_t" not in j.detail
+    # 화면에 싣는 시각만 당기고 id(카드 캐시 키)는 판정 시각 그대로
+    reads = twice(R(0, inning=2), R(20, inning=2, bases=on2))
+    shown = to_relay_events(_plays(reads, hit), use_play_time=True)
+    (e,) = [e for e in shown if e.kind == "result"]
+    assert (e.t, e.id) == (8, "v200")
+    (e,) = [e for e in to_relay_events(_plays(reads, hit)) if e.kind == "result"]
+    assert e.t == 20
+
+
+def test_stale_scoreboard_between_the_pitch_and_the_new_state_is_dropped():
+    """당겨 띄운 결과 뒤에 카운트만 지운 판독(직전 상태 그대로)이 있으면 화면 점수판이
+    되돌아간다 — 뺀다."""
+    from app.domain.video_judge import drop_stale_states, state_events
+    reads = twice(R(0, inning=2, balls=2, strikes=1), R(10, inning=2),
+                  R(20, inning=2, bases=(True, False, False)))
+    js = _plays(reads, [Cue(4, "pitch_seen", ""), _view(5, "in_play")])
+    assert [j.detail.get("play_t") for j in js] == [8.0]
+    states = state_events(stabilize(reads))
+    assert [s.t for s in states] == [0, 10, 20]
+    assert [s.t for s in drop_stale_states(states, js)] == [0, 20]
+
+
+def test_hit_kind_from_where_the_lone_batter_ends_up():
+    """베이스가 빈 채로 타자 혼자 나가면 도착한 베이스가 몇 루타다. 점수판은 뛰는 타자를 1루에 먼저
+    찍고 몇 초 뒤 2루로 옮긴다(2024 한국시리즈 2차전 '2루까지' 2루타가 '1루타'로) — 새 투구 없이
+    15초 안에 그 타자 혼자 다음 베이스로 가면 같은 안타다. 주자가 있었으면 말하지 않는다."""
+    hit = [Cue(4, "pitch_seen", ""), _view(5, "in_play")]
+    on1, on2 = (True, False, False), (False, True, False)
+    (j, *_) = _plays(twice(R(0), R(20, bases=on1), R(26, bases=on2)), hit)
+    assert (j.code, j.detail["hit_bases"]) == ("reach", 2)
+    pitched = hit + [Cue(23, "pitch_seen", "")]
+    (j, *_) = _plays(twice(R(0), R(20, bases=on1), R(26, bases=on2)), pitched)
+    assert j.detail["hit_bases"] == 1
+    (j,) = _plays(twice(R(0), R(20, bases=(False, False, True))), hit)
+    assert j.detail["hit_bases"] == 3
+    (e,) = [e for e in to_relay_events([j]) if e.kind == "result"]
+    assert e.text.startswith("3루타") and e.detail["hit_bases"] == 3
+    (j,) = _plays(twice(R(0, bases=on1), R(20, bases=(True, True, False))), hit)
+    assert "hit_bases" not in j.detail
+
+
+def test_hit_kind_review_guards():
+    """독립 리뷰 — 1루 → 3루로 한 번에 바뀌면(2루 판독 누락) 어디서 멈췄는지 모른다. 실책 말·
+    3볼 스윙 출루(체크스윙 볼넷일 수 있음)는 안타가 아니다. 새 상태 모양과 안 맞는 '2루타'
+    말(1루 → 1·2루)은 다른 타석 말이다. 실시간은 타자가 더 뛸 수 있는 15초가 지나기 전엔
+    라벨을 미룬다."""
+    hit = [Cue(4, "pitch_seen", ""), _view(5, "in_play")]
+    on1, on2, on3 = (True, False, False), (False, True, False), (False, False, True)
+    (j, *_) = _plays(twice(R(0), R(20, bases=on1), R(26, bases=on3)), hit)
+    assert "hit_bases" not in j.detail
+    err = hit + [Cue(8, "speech", "유격수 실책! 타자 주자 1루에 살아 나갑니다")]
+    (j,) = _plays(twice(R(0), R(20, bases=on1)), err)
+    assert "hit_bases" not in j.detail
+    said = hit + [Cue(2, "speech", "앞 타석에서 2루타를 쳤던 김도영입니다")]
+    (j,) = _plays(twice(R(0, bases=on1), R(20, bases=(True, True, False))), said)
+    assert "hit_bases" not in j.detail
+    (j, *_) = _plays(twice(R(0), R(20, bases=on1), R(26, bases=on2)), hit, finished=False)
+    assert "hit_bases" not in j.detail
+    (j, *_) = _plays(twice(R(0), R(20, bases=on1), R(26, bases=on2), R(40, bases=on2, balls=1)),
+                     hit, finished=False)
+    assert j.detail["hit_bases"] == 2
+
+
+def test_play_time_review_guards():
+    """독립 리뷰 — 그 화면의 공이 직전 상태 전에 던진 것이면 당기지 않는다(관절이 결정구를 놓침).
+    점수판이 아웃을 먼저, 득점을 뒤에 올린 희생플라이는 새 상태가 처음 보일 때까지의 중간
+    상태를 뺀다."""
+    from app.domain.video_judge import drop_stale_states, state_events
+    reads = twice(R(0, balls=2, strikes=1), R(10, balls=2, strikes=2), R(29, outs=1))
+    early = [Cue(7, "shot_start", ""), Cue(8, "pitch_seen", ""), _view(10.03, "no_play")]
+    (j,) = _plays(reads, early)
+    assert "play_t" not in j.detail
+    on3 = (False, False, True)
+    reads = twice(R(0, outs=1, bases=on3), R(20, outs=2, bases=on3), R(30, outs=2, away=1))
+    cues = [Cue(4, "pitch_seen", ""), _view(5, "in_play"),
+            Cue(9, "speech", "희생플라이 3루 주자 홈인")]
+    js = _plays(reads, cues)
+    shifted = [j for j in js if "play_t" in j.detail]
+    assert shifted and all(j.detail["play_t"] < 20 for j in shifted)
+    kept = [s.t for s in drop_stale_states(state_events(stabilize(reads)), js)]
+    assert 20 not in kept and 30 in kept
+
+
+def test_pitcher_change_said_in_commentary():
+    """해설의 투수 교체 말투(받아쓰기 전체 83곳) — 경기 앞 선발 소개와 코치의 마운드 방문은
+    아니다."""
+    from app.domain.video_judge import _pitcher_in_said
+    for said in ("주자 1, 2루에 놓고 김서현이 마운드에 올라왔습니다",
+                 "그리고 지금은 마운드 위에 황준서가 있습니다",
+                 "정우주 선수가 오늘 경기 선발로의 등판을 마무리했습니다",
+                 "양창섭이 마운드에서 내려오고 있습니다",
+                 "염경엽 감독은 유영찬 선수를 마운드에 올렸습니다"):
+        assert _pitcher_in_said(said), said
+    for said in ("투수코치가 마운드에 올라갑니다", "마운드 옆쪽 느린 땅볼",
+                 "삼성 마운드가 좀 안 풀리는 느낌입니다", "시즌 15경기 10번 선발 등판했고요",
+                 # 독립 리뷰 — 방문(부사·쉼표·'님'·포수)과 회상
+                 "투수코치가 다시 마운드에 올라왔습니다", "이강철 감독, 직접 마운드에 올라왔습니다",
+                 "코치님이 마운드에 올라왔습니다", "포수 박동원이 마운드에 올라왔습니다",
+                 "1회 마운드에 올라왔을 때보다 구속이 좋습니다"):
+        assert not _pitcher_in_said(said), said
+    reads = twice(R(0, inning=1), R(20, inning=1, bases=(True, False, False)))
+    cues = [Cue(4, "pitch_seen", ""), _view(5, "in_play"),
+            Cue(2, "speech", "두 달여 만에 마운드에 올라와 있는 후라도"),
+            Cue(40, "speech", "김서현이 마운드에 올라왔습니다")]
+    assert [j.t for j in judge_checked(reads, cues) if j.kind == "sub"] == [40]
