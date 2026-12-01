@@ -26,12 +26,14 @@ from app.domain.balk_judge import BALK_WORDS, TYPE_LABELS, speech_type
 from app.domain.models import KIND_STATE, RelayEvent
 from app.domain.play_view import IN_PLAY, NO_PLAY, VIEW_UNKNOWN
 from app.domain.scorebug import (
+    MAX_PITCH_COUNT,
     Reading,
     Transition,
     advanced_all_one_base,
     fold_cleared,
     forced_to_first,
     is_count_only,
+    parse_pitch_count,
     runner_removed,
     single_runner_advance,
     stabilize,
@@ -1653,26 +1655,168 @@ def judge(
                        or _hit_bases_said(tr_, cues))
             if reached:
                 j.detail["hit_bases"] = reached
-    # 투수 교체는 첫 플레이 뒤부터 — 경기 앞 선발 소개('마운드에 올라와 있는 후라도')는
-    # 교체가 아니다
+    # 투수 교체: 점수판 투구 수 초기화·급감과 VLM/해설 단서를 시각순으로 합친다.
+    # 먼저 일어난 쪽의 시각·id를 유지해 실시간 청크 유입 시 SSE 중복·id 흔들림을 막고,
+    # 서로 다른 채널(점수판 ↔ 해설/VLM)이 같은 수비 팀 60초 안에 겹칠 때만 근거를 보강한다.
+    # 첫 플레이 전 선발 소개('마운드에 올라와 있는 후라도')는 교체가 아니다(독립 리뷰)
     first_play = min((j.t for j in out if j.transition is not None), default=float("inf"))
-    seen_change: list[float] = []
+    candidates: list[tuple[float, str, str, Judgment]] = []
+    for j in _pitch_count_changes(readings, stable, min_repeat):
+        candidates.append((j.t, "scorebug", j.detail.get("half", ""), j))
     for c in sorted(cues, key=lambda c: c.t):
         is_change = c.kind == "pitching_change" or (
             c.kind == "speech" and (("투수" in c.text and "교체" in c.text)
                                     or (c.t >= first_play and _pitcher_in_said(c.text)))
         )
-        if is_change and all(abs(c.t - s) > 60 for s in seen_change):
-            seen_change.append(c.t)
-            # 교체는 보통 이닝 사이에 한다 — 점수판이 다음 이닝으로 넘어가는 몇 초를 기다린다
-            at = [r for r in stable if r.t <= c.t + SUB_LOOKAHEAD]
-            where = at[-1] if at else (stable[0] if stable else None)
-            half = {"inning": where.inning, "half": where.half} if where else {}
-            out.append(Judgment(c.t, "sub", "pitcher", 0.6, [_ev(c)], None, half))
+        if not is_change:
+            continue
+        # 교체는 보통 이닝 사이에 한다 — 점수판이 다음 이닝으로 넘어가는 몇 초를 기다린다
+        at = [r for r in stable if r.t <= c.t + SUB_LOOKAHEAD]
+        where = at[-1] if at else (stable[0] if stable else None)
+        half_key = where.half if where else ""
+        half = {"inning": where.inning, "half": where.half} if where else {}
+        src = "vlm" if c.kind == "pitching_change" else "speech"
+        candidates.append((c.t, src, half_key,
+                           Judgment(c.t, "sub", "pitcher", 0.6, [_ev(c)], None, half)))
+    # 시각순 병합 — 같은 시각이면 점수판(영상)을 먼저 둔다
+    candidates.sort(key=lambda item: (item[0], item[1] != "scorebug"))
+    seen_change: list[tuple[str, float, set[str], Judgment]] = []
+    for t, src, half_key, sub in candidates:
+        matches = [
+            item for item in seen_change
+            if abs(t - item[1]) <= SUB_DEDUP_SEC
+            and (not half_key or not item[0] or item[0] == half_key)
+        ]
+        if matches:
+            _, _, srcs, dup = min(matches, key=lambda item: abs(t - item[1]))
+            # 서로 다른 채널(점수판 ↔ 해설/VLM) 교차 확인일 때만 근거·확신도 1회 보강
+            if src not in srcs and ("scorebug" in srcs or src == "scorebug"):
+                srcs.add(src)
+                for ev_text in sub.evidence:
+                    if ev_text not in dup.evidence:
+                        dup.evidence.append(ev_text)
+                for k in ("pitch_count_before", "pitch_count_after"):
+                    if k in sub.detail and k not in dup.detail:
+                        dup.detail[k] = sub.detail[k]
+                dup.confidence = min(1.0, max(dup.confidence, 0.75) + 0.2)
+            continue
+        seen_change.append((half_key, t, {src}, sub))
+        out.append(sub)
     out += judge_calls(cues, stable)
     for j in out:
         _balk_kind(j, cues)
     return sorted(out, key=lambda j: j.t)
+
+
+# 점수판 투구 수 기반 투수 교체 판별 기준 — 수비 팀(top=홈 투수, bot=원정 투수)별 독립 추적
+PITCH_CHANGE_MIN_PREV = 5  # 최소 이만큼 던진 투수가 내려갈 때만(초반 1→0 오독 방어)
+PITCH_CHANGE_DROP = 5  # 이전 누적 최대 투구 수보다 최소 이만큼 줄어야 교체 후보
+PITCH_CHANGE_MAX_NEW = 15  # 새 투수 첫 포착 시 최대 투구 수(하이라이트 이닝 건너뜀 허용)
+PITCH_CHANGE_SPIKE_JUMP = 30  # 단일 판독 급상승 스파이크 상한(뒷받침 없으면 오독으로 무시)
+PITCH_CHANGE_CONFIRM_GAP = 15  # min_repeat>=2 확인 시 새 투수 투구 수 허용 증가 폭
+PITCH_CHANGE_CONFIRM_SEC = 45.0  # min_repeat>=2 확인 창 상한(초 — 원거리 오독 결합 방지)
+SUB_DEDUP_SEC = 60.0  # 같은 수비 팀 투수 교체 중복 방지 창(초)
+
+
+def _pitch_count_changes(
+    readings: Sequence[Reading], stable: Sequence[Reading], min_repeat: int = 2
+) -> list[Judgment]:
+    """점수판 투구 수(pitch_count) 초기화·급감으로 투수 교체를 감지한다.
+
+    원정 공격(top)은 홈 팀 투수, 홈 공격(bot)은 원정 팀 투수가 던지므로 반 이닝 종류별로
+    독립 추적한다. 안정 반 이닝의 시간 구간 밖 이닝 오독, 동일 시각 중복 판독,
+    1장 급상승 스파이크(10→21→11·12→92→13), 1장 급락 오독(68→0→69)을 모두 걸러낸다.
+    """
+    raw = [r for r in sorted(readings, key=lambda x: x.t)
+           if r.pitch_count is not None and 0 <= r.pitch_count <= MAX_PITCH_COUNT
+           and r.half in ("top", "bot") and r.inning >= 1]
+    by_half: dict[str, list[Reading]] = {}
+    for half in ("top", "bot"):
+        cand = [r for r in raw if r.half == half]
+        # 앞뒤 판독이 같은 이닝인데 가운데 1장만 다른 이닝이면(2회→5회 1장→2회) 이닝 오독으로 제거
+        cleaned: list[Reading] = []
+        for idx, r in enumerate(cand):
+            prev_in = cand[idx - 1].inning if idx > 0 else None
+            next_in = cand[idx + 1].inning if idx + 1 < len(cand) else None
+            if prev_in is not None and next_in is not None and prev_in == next_in != r.inning:
+                continue
+            if cleaned and r.inning < cleaned[-1].inning:
+                continue
+            if cleaned and r.t == cleaned[-1].t:  # 동일 시각 중복 판독은 1장만
+                cleaned[-1] = r
+                continue
+            cleaned.append(r)
+        by_half[half] = cleaned
+
+    found: list[Judgment] = []
+    for half, seq in by_half.items():
+        cur_max: Optional[int] = None
+        last_sub_t = -1e9
+        for i, r in enumerate(seq):
+            pc = r.pitch_count
+            assert pc is not None
+            tail = seq[i + 1:]
+            if cur_max is None:
+                if min_repeat >= 2:
+                    # 첫 판독이 1장짜리 급상승 오독(92→13→14)이면 건너뛴다
+                    confirmed = any(
+                        t.pitch_count is not None
+                        and abs(t.pitch_count - pc) <= PITCH_CHANGE_SPIKE_JUMP
+                        and t.pitch_count >= pc - 2
+                        for t in tail[:2]
+                    )
+                    if confirmed:
+                        cur_max = pc
+                else:
+                    cur_max = pc
+                continue
+            if pc >= cur_max:
+                jump = pc - cur_max
+                # min_repeat>=2에서 DROP(5) 이상 상승은 다음 판독 뒷받침이 있어야 cur_max 갱신
+                # (10→21→11 · 교체 직후 0→12→1 단일 상승 스파이크 오탐 차단, 독립 리뷰)
+                need_confirm = (jump >= PITCH_CHANGE_DROP if min_repeat >= 2
+                                else jump > PITCH_CHANGE_SPIKE_JUMP)
+                if not need_confirm:
+                    cur_max = pc
+                elif any(t.pitch_count is not None and t.pitch_count >= pc - 5
+                         for t in tail[:2]):
+                    cur_max = pc
+                continue
+            # 감소 — 교체 후보 조건 확인
+            if (cur_max < PITCH_CHANGE_MIN_PREV
+                    or cur_max - pc < PITCH_CHANGE_DROP
+                    or pc > PITCH_CHANGE_MAX_NEW):
+                continue
+            if r.t - last_sub_t <= SUB_DEDUP_SEC:
+                continue
+            if min_repeat >= 2:
+                ok = False
+                for nxt in tail[:3]:
+                    if nxt.t - r.t > PITCH_CHANGE_CONFIRM_SEC:
+                        break
+                    npc = nxt.pitch_count
+                    assert npc is not None
+                    if npc >= cur_max - 2:  # 이전 투구 수로 원복 → 1장 급락 오독
+                        break
+                    if (npc <= pc + PITCH_CHANGE_CONFIRM_GAP
+                            and npc <= cur_max - PITCH_CHANGE_DROP):
+                        ok = True
+                        break
+                if not ok:
+                    continue
+            else:
+                if (tail and tail[0].pitch_count is not None
+                        and tail[0].pitch_count >= cur_max - 2):
+                    continue
+            found.append(Judgment(
+                r.t, "sub", "pitcher", 0.75,
+                [f"[점수판] 투구 수 {cur_max}→{pc} ({r.t:.0f}s)"], None,
+                {"inning": r.inning, "half": half,
+                 "pitch_count_before": cur_max, "pitch_count_after": pc},
+            ))
+            cur_max = pc
+            last_sub_t = r.t
+    return sorted(found, key=lambda j: j.t)
 
 
 # 녹화본 화면에서 결과를 띄우는 시각 — 점수판이 바뀐 때(다시보기 뒤라 투구보다 중앙값 8.5초, 길게는
@@ -1890,8 +2034,13 @@ def split_cues(cues: Sequence[Cue]) -> tuple[list[Cue], list[Cue]]:
 def _same_play(j: Judgment, video: Sequence[Judgment]) -> Optional[Judgment]:
     if j.transition is not None:
         return next((v for v in video if v.transition is not None and v.t == j.t), None)
-    return next((v for v in video if v.transition is None and v.code == j.code
-                 and abs(v.t - j.t) <= CALL_GAP), None)
+    jh = j.detail.get("half")
+    return next(
+        (v for v in video if v.transition is None and v.code == j.code
+         and abs(v.t - j.t) <= CALL_GAP
+         and (not jh or not v.detail.get("half") or v.detail.get("half") == jh)),
+        None,
+    )
 
 
 def _commentary_says(t: float, heard: Sequence[Cue], window: tuple[float, float],
@@ -2196,7 +2345,8 @@ def from_snapshot(snap: dict) -> tuple[list[Reading], list[Cue]]:
         readings.append(Reading(float(r["t"]), int(r["inning"]), r["half"], int(r["balls"]),
                                 int(r["strikes"]), int(r["outs"]), bases,  # type: ignore[arg-type]
                                 int(r["away"]), int(r["home"]),
-                                float(r["read_t"]) if r.get("read_t") is not None else None))
+                                float(r["read_t"]) if r.get("read_t") is not None else None,
+                                parse_pitch_count(r.get("pitch_count"))))
     cues = [Cue(float(e["t_start"]), e["event_type"], e.get("description", ""))
             for e in snap.get("events") or [] if e.get("event_type") in CUE_KINDS]
     cues += [Cue(float(s["t"]), "speech", s["text"]) for s in snap.get("speech") or []

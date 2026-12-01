@@ -3535,3 +3535,119 @@ def test_pitcher_change_said_in_commentary():
             Cue(2, "speech", "두 달여 만에 마운드에 올라와 있는 후라도"),
             Cue(40, "speech", "김서현이 마운드에 올라왔습니다")]
     assert [j.t for j in judge_checked(reads, cues) if j.kind == "sub"] == [40]
+
+
+def test_pitch_count_reset_detects_pitching_change_per_defense_team():
+    """점수판 투구 수 초기화·급감으로 해설 없이도 투수 교체를 잡되, 공수 교대와 오독은 거른다."""
+    def rp(t, inning=5, half="top", pc=None, outs=0, balls=0, strikes=0):
+        return Reading(t, inning, half, balls, strikes, outs, (False, False, False), 2, 1,
+                       pitch_count=pc)
+
+    # 1. 이닝 도중/새 이닝 교체 + 같은 팀 다중 교체(82→0→18→0→1), 공수 교대(top 15→bot 0)는 아님
+    reads = [
+        rp(0, 1, "top", 14), rp(5, 1, "top", 15),
+        rp(10, 1, "bot", 0), rp(15, 1, "bot", 1),  # 원정 투수 첫 등판 — 공수 교대일 뿐 교체 아님
+        rp(100, 5, "top", 80), rp(105, 5, "top", 82),
+        rp(120, 5, "top", 0), rp(125, 5, "top", 1),  # 홈 팀 첫 번째 투수 교체
+        rp(200, 6, "top", 17), rp(205, 6, "top", 18),
+        rp(260, 7, "top", 0), rp(265, 7, "top", 2),  # 홈 팀 두 번째 투수 교체
+    ]
+    subs = [j for j in judge_checked(reads, []) if j.kind == "sub"]
+    assert [(j.t, j.detail["inning"], j.detail["half"], j.detail["pitch_count_before"],
+             j.detail["pitch_count_after"], j.detail["check"]) for j in subs] == [
+        (120.0, 5, "top", 82, 0, "video_only"),
+        (260.0, 7, "top", 18, 0, "video_only"),
+    ]
+    events = [e for e in to_relay_events(subs) if e.kind == "sub"]
+    assert len(events) == 2 and all(e.detail["sub_type"] == "pitcher" for e in events)
+
+    # 2. 60초 안에 홈·원정 양 팀이 각각 교체되면 수비 팀이 달라 둘 다 잡는다
+    both = [
+        rp(100, 6, "top", 70), rp(105, 6, "top", 72),
+        rp(120, 6, "top", 0), rp(125, 6, "top", 1),
+        rp(130, 6, "bot", 85), rp(135, 6, "bot", 86),
+        rp(150, 6, "bot", 0), rp(155, 6, "bot", 1),
+    ]
+    both_subs = [j for j in judge(both, []) if j.kind == "sub"]
+    assert [(j.t, j.detail["half"]) for j in both_subs] == [(120.0, "top"), (150.0, "bot")]
+
+    # 3. 1장 급락·급상승(+5..+30 포함)·초반 소폭 오독·동일 시각 중복·원거리 오독은 모두 무시
+    noisy = [
+        rp(0, 1, "top", 2), rp(5, 1, "top", 3), rp(10, 1, "top", 0), rp(15, 1, "top", 4),
+        rp(30, 1, "top", 10), rp(35, 1, "top", 10), rp(40, 1, "top", 21),
+        rp(45, 1, "top", 11), rp(50, 1, "top", 12), rp(60, 2, "top", 92),
+        rp(65, 2, "top", 13), rp(70, 2, "top", 14),
+        rp(150, 5, "top", 67), rp(155, 5, "top", 68), rp(160, 5, "top", 0),
+        rp(160, 5, "top", 0), rp(165, 5, "top", 69), rp(170, 5, "top", 70),
+    ]
+    assert [j for j in judge(noisy, []) if j.kind == "sub"] == []
+    # 교체 직후 단일 상승 스파이크(0→12→1→2)는 두 번째 교체로 중복 오탐하지 않는다
+    after_spike = [
+        rp(100, 5, "top", 78), rp(105, 5, "top", 80), rp(120, 5, "top", 0),
+        rp(125, 5, "top", 12), rp(130, 5, "top", 1), rp(135, 5, "top", 2),
+    ]
+    assert [j.t for j in judge(after_spike, []) if j.kind == "sub"] == [120.0]
+    # 2회초 중간 1장짜리 5회초 오독이 있어도 후반 실제 5회초 때문에 2회초 교체가 증발하지 않는다
+    inning_glitch = [
+        rp(0, 2, "top", 20), rp(5, 2, "top", 22), rp(10, 5, "top", 23),
+        rp(15, 2, "top", 25), rp(20, 2, "top", 26), rp(30, 2, "top", 0), rp(35, 2, "top", 1),
+        rp(500, 5, "top", 50, outs=1), rp(505, 5, "top", 52, outs=1),
+    ]
+    assert [j.t for j in judge(inning_glitch, []) if j.kind == "sub"] == [30.0]
+
+    # 4. 실시간(min_repeat=2): 1장만 0으로 들어왔을 때는 보류, 2번째 판독이 들어오면 확정
+    one_shot = [rp(100, 5, "top", 70), rp(105, 5, "top", 72), rp(120, 5, "top", 0)]
+    assert [j for j in judge(one_shot, [], min_repeat=2) if j.kind == "sub"] == []
+    assert [j.t for j in judge(one_shot, [], min_repeat=1) if j.kind == "sub"] == [120.0]
+
+    # 5. 점수판 투구 수 + 해설 동시 감지 시 중복 없이 1건으로 합쳐지고 CHECK_CONFIRMED가 된다
+    #    해설이 먼저 오면 해설 시각을 유지해 실시간(LiveGame) SSE 중복 발송·id 흔들림을 막는다
+    snap = {
+        "scoreboard": [
+            {"t": 0, "inning": 5, "half": "top", "balls": 0, "strikes": 0, "outs": 0,
+             "bases": [], "away": 1, "home": 2, "pitch_count": 78},
+            {"t": 2, "inning": 5, "half": "top", "balls": 0, "strikes": 0, "outs": 0,
+             "bases": [], "away": 1, "home": 2, "pitch_count": 78},
+            {"t": 5, "inning": 5, "half": "top", "balls": 0, "strikes": 0, "outs": 1,
+             "bases": [], "away": 1, "home": 2, "pitch_count": 80},
+            {"t": 10, "inning": 5, "half": "top", "balls": 0, "strikes": 0, "outs": 1,
+             "bases": [], "away": 1, "home": 2, "pitch_count": 80},
+            {"t": 30, "inning": 5, "half": "top", "balls": 0, "strikes": 0, "outs": 1,
+             "bases": [], "away": 1, "home": 2, "pitch_count": 0},
+            {"t": 35, "inning": 5, "half": "top", "balls": 1, "strikes": 0, "outs": 1,
+             "bases": [], "away": 1, "home": 2, "pitch_count": 1},
+        ],
+        "events": [],
+        "speech": [{"t": 25, "text": "김서현이 마운드에 올라왔습니다"},
+                   {"t": 32, "text": "김서현이 마운드에 올라왔습니다"}],
+    }
+    s_reads, s_cues = from_snapshot(snap)
+    checked = [j for j in judge_checked(s_reads, s_cues) if j.kind == "sub"]
+    assert len(checked) == 1
+    assert (checked[0].t, checked[0].detail["check"]) == (25.0, "confirmed")
+    assert len(checked[0].evidence) == 2 and checked[0].confidence >= 0.9
+    # 실시간 순차 ingest 시에도 해설 기반 vs250이 유지되어 투수 교체 카드가 1회만 발송된다
+    from app.domain.models import GameMeta
+    from app.services.live_service import LiveGame
+    lg = LiveGame(GameMeta(id="L_PC", date="", stadium="", away_team="한화", home_team="LG"))
+    emitted = []
+    emitted += lg.ingest({"scoreboard": snap["scoreboard"][:4], "events": [], "speech": []})
+    emitted += lg.ingest({"scoreboard": snap["scoreboard"][4:5], "events": [],
+                          "speech": snap["speech"][:1]})
+    emitted += lg.ingest({"scoreboard": [{"t": 33, "inning": 5, "half": "top", "balls": 0,
+                                          "strikes": 0, "outs": 1, "bases": [], "away": 1,
+                                          "home": 2}], "events": [], "speech": []})
+    emitted += lg.ingest({"scoreboard": snap["scoreboard"][5:] + [
+        {"t": 45, "inning": 5, "half": "top", "balls": 1, "strikes": 1, "outs": 1,
+         "bases": [], "away": 1, "home": 2, "pitch_count": 2}], "events": [], "speech": []})
+    assert [s.rule_id for s in emitted].count("pitching_change") == 1
+    # 다른 수비 팀(top vs bot) 60초 내 교체는 judge_checked에서 서로 잘못 매칭되지 않는다
+    cross = [
+        rp(100, 6, "top", 70), rp(105, 6, "top", 72), rp(120, 6, "top", 0), rp(125, 6, "top", 1),
+        rp(130, 6, "bot", None), rp(135, 6, "bot", None),
+    ]
+    cross_subs = [j for j in judge_checked(cross, [Cue(150, "speech", "투수 교체합니다")])
+                  if j.kind == "sub"]
+    assert [(j.detail["half"], j.detail["check"]) for j in cross_subs] == [
+        ("top", "video_only"), ("bot", "speech_only"),
+    ]

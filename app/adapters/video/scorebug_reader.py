@@ -30,6 +30,7 @@ from app.adapters.video.scorebug_layout import (
     decode_mark,
     rgb_sampler,
 )
+from app.domain.scorebug import parse_pitch_count
 
 # 모서리 후보 (x, y, w, h — 화면 비율)
 CORNERS = {
@@ -81,6 +82,27 @@ READ_PROMPT_V2 = (
     "How to read it: "
     "INNING is the number next to the ▲/▼ arrow (▲ or 초 = top, ▼ or 말 = bottom). Ignore other "
     "numbers such as batting order ('5. Name'), pitch counts and averages. "
+    "COUNT is balls-strikes, e.g. 1-2 means 1 ball and 2 strikes. "
+    "OUTS: Korean broadcasts show two small out dots near the count. Count only the FILLED "
+    "(solid colored) dots: both filled = 2 outs, one = 1, none (hollow or pale) = 0. "
+    "BASES: three small diamonds placed like the infield. The TOP diamond is 2nd base, the RIGHT "
+    "diamond is 1st base, the LEFT diamond is 3rd base. A solid colored diamond = runner on that "
+    "base; a white, hollow or dashed diamond = empty. Decide each diamond by its position. "
+    "The away team is listed first. MLB: TOP/BOT or arrows, '1 OUT'. "
+    'If no score bug: {"visible": false}.'
+)
+READ_PROMPT_V3 = (
+    "This is an enlarged corner of a baseball TV broadcast. If a score bug is visible "
+    "(team scores, inning, ball-strike count, outs, base runners), read it. Answer JSON only: "
+    '{"visible": true|false, "inning": int, "half": "top"|"bot", "balls": int, "strikes": int, '
+    '"outs": int, "bases": [occupied bases among 1,2,3], "away": int, "home": int, '
+    '"pitch_count": int|null}. '
+    "How to read it: "
+    "INNING is the number next to the ▲/▼ arrow (▲ or 초 = top, ▼ or 말 = bottom). Ignore other "
+    "numbers such as batting order ('5. Name') and batting averages when reading inning. "
+    "PITCH_COUNT: if the current pitcher's pitch count is shown on the score bug (e.g. 'P 42', "
+    "'투구수 42', or a small pitch count number next to the pitcher's name), report it as an "
+    "integer (0-200); otherwise null. Never confuse pitch_count with inning, score, or speed. "
     "COUNT is balls-strikes, e.g. 1-2 means 1 ball and 2 strikes. "
     "OUTS: Korean broadcasts show two small out dots near the count. Count only the FILLED "
     "(solid colored) dots: both filled = 2 outs, one = 1, none (hollow or pale) = 0. "
@@ -351,6 +373,9 @@ def normalize_reading(raw: Any, t: float) -> Optional[dict[str, Any]]:
         }
     except (KeyError, TypeError, ValueError):
         return None
+    pitch_count = parse_pitch_count(raw.get("pitch_count"))
+    if pitch_count is not None:
+        reading["pitch_count"] = pitch_count
     return reading if half and reading["inning"] >= 1 else None
 
 
