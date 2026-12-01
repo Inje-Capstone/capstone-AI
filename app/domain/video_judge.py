@@ -654,10 +654,14 @@ def judge_transition(
                 or _speech(interval, *CAUGHT_WORDS) is not None
                 or _hit_said(interval) is not None
             )
+            end_state = (
+                ((tr.after.inning, tr.after.half) == nxt and tr.after.outs == 0)
+                or (tr.after.inning == tr.before.inning and tr.after.half == tr.before.half
+                    and tr.after.outs == 3)
+            )
             single_in_play = (
                 tr.runs == 0 and tr.before.outs == 1 and b[0]
-                and (tr.after.inning, tr.after.half) == nxt
-                and tr.after.outs == 0 and not any(a)
+                and end_state and not any(a)
                 and len(unique_t) == 1
                 and all(c.kind == IN_PLAY for c in views)
                 and seen - views[0].t < BOARD_LAG_SEC
@@ -677,6 +681,17 @@ def judge_transition(
         tp = _speech(near, *TRIPLE_WORDS)
         if tp:
             return make("result", "triple_play", 0.6, [tp])
+        # 무사에서 삼중살 없이 이닝이 바뀐 전이(득점 0·새 이닝 빈 베이스)인데 관절 단서가 있는
+        # 영상에서 그 사이 투구·화면 시작·삼진 표시가 전혀 없고 _merge_split 병합이 아니면
+        # 하이라이트 편집 점프다 — 가짜 아웃을 내지 않는다(PO 4차전 3건·준PO 3차전·2025 KS 2차전)
+        has_pose = any(c.kind in (IN_PLAY, NO_PLAY, VIEW_UNKNOWN, PITCH_SEEN) for c in cues)
+        if (tr.half_change and tr.runs == 0 and tr.after.outs <= 1 and not any(a)
+                and tr.t == tr.after.t and has_pose
+                and not any(c.kind in (IN_PLAY, NO_PLAY, VIEW_UNKNOWN, PITCH_SEEN, K_MARK)
+                            and tr.before.t < c.t <= tr.after.t for c in cues)
+                and not any(c.kind == VIEW_START
+                            and tr.before.t < c.t <= tr.after.t - VIEW_GAP for c in cues)):
+            return None
     if tr.outs_made == 1 and tr.runs >= 1 and tr.before.outs <= 1:  # 9.08(d) 2아웃 전
         # 직전 상태가 보인 뒤 ~ 새 상태가 보인 뒤 6초의 강한 말(희생플라이·태그업) — 늦게 반영된
         # 득점을 합친 전이는 새 상태가 아웃보다 뒤에 보였다(PO 2차전). 앞 플레이 '태그업'은 안 본다
@@ -1173,31 +1188,73 @@ def _merge_split(trs: Sequence[Transition], cues: Sequence[Cue]) -> list[Transit
     return out
 
 
+GAME_END_WORDS = ("경기 종료", "경기가 끝")
+
+
 def _game_end(stable: Sequence[Reading], cues: Sequence[Cue]) -> list[Transition]:
-    """경기 끝 — 마지막 아웃 뒤엔 점수판이 다시 안 보여 전이가 없다. 9회 이후 2아웃에 앞선 팀이
-    수비 중이면 경기는 세 번째 아웃으로만 끝난다. 마지막 점수판 뒤에 투구 화면이 있으면 그 공이
-    마지막 아웃이다(하이라이트 3편 실측: 마지막 아웃 3개를 모두 놓쳤다).
+    """경기 끝 — 마지막 아웃 뒤엔 점수판이 다시 안 보여 전이가 없다. 9회 이후 앞선 팀이
+    수비 중이면 경기는 세 번째 아웃(2사 단아웃 또는 1사 1루 포함 병살)으로 끝난다.
+    마지막 점수판 뒤에 투구 화면이 있거나, 2사 마지막 공 직후 카운트만 바뀐 판독(is_count_only)이
+    남아 있으면 그 투구가 마지막 아웃이다(하이라이트 실측).
     """
     if not stable:
         return []
     last = stable[-1]
-    ends = last.outs == 2 and last.inning >= 9 and (
+    leading_defense = last.inning >= 9 and (
         (last.half == "top" and last.home > last.away)
         or (last.half == "bot" and last.away > last.home))
+    if not leading_defense:
+        return []
+    base = last
     pitches = [c for c in cues if c.kind in (IN_PLAY, NO_PLAY, VIEW_UNKNOWN)
-               and last.t < c.t <= last.t + GAME_END_SEC]
-    if not ends or not pitches:
-        return []
-    # 9회말 끝내기 홈런 뒤 영상이 끝나면 점수판이 안 바뀐 채 끝난다 — 그 말이 있으면 아웃이 아니다.
-    # 초 공격(홈 팀이 앞섬)엔 끝내기가 없다 — 경기 정리 해설의 '홈런'이 마지막 아웃을 막았다(KS3)
-    after_last = [c for c in cues if c.kind == "speech" and c.t > last.t]
-    if last.half == "bot" and _speech(after_last, "끝내기", *HR_WORDS):
-        return []
-    t = max(c.t for c in pitches) + 1.0
-    after = Reading(t, last.inning, last.half, 0, 0, 3, (False, False, False),
-                    last.away, last.home)
-    return [Transition(t=t, before=last, after=after, outs_made=1, runs=0, half_change=True,
-                       count_reset=True)]
+               and last.t < c.t <= last.t + GAME_END_SEC
+               and not _thrown_before(cues, c.t, last.t)]
+    # 9회 2사 마지막 공 직후 3아웃 대신 그 공의 카운트만 1~4초 띄우고 점수판이 사라진 경우
+    # (2025 준PO 1차전 9회말 5-2, 2025 PO 2차전 9회말 7-3) — 직전 2사 판독과 카운트만 다른
+    # 상태(is_count_only)이고 BOARD_LAG_SEC 안에 타구(IN_PLAY) 또는 스트라이크 증가 투구가
+    # 있으면 직전 판독(prev)을 before로, last.t + 1을 after로 삼아 시간 역전 없이 복원한다
+    late_count_end = False
+    if last.outs == 2 and not pitches and len(stable) >= 2:
+        prev = stable[-2]
+        if is_count_only(transitions([prev, last])[0]):
+            lo = max(prev.t, last.t - BOARD_LAG_SEC)
+            near_p = [c for c in cues if c.kind in (IN_PLAY, NO_PLAY, VIEW_UNKNOWN)
+                      and lo < c.t <= last.t and not _thrown_before(cues, c.t, prev.t)]
+            if near_p and (any(c.kind == IN_PLAY for c in near_p)
+                           or last.strikes > prev.strikes):
+                pitches, base, late_count_end = near_p, prev, True
+    after_base = [c for c in cues if c.kind == "speech" and c.t > base.t]
+    if last.outs == 2:
+        if not pitches:
+            return []
+        # 9회말 끝내기 홈런 뒤 영상이 끝나면 점수판이 안 바뀐 채 끝난다 — 그 말이 있으면 아웃이
+        # 아니다. 초 공격(홈 팀이 앞섬)엔 끝내기가 없다 — 경기 정리 해설의 '홈런'이 마지막
+        # 아웃을 막았다(KS3)
+        if last.half == "bot" and _speech(after_base, "끝내기", *HR_WORDS):
+            return []
+        t = (last.t + 1.0) if late_count_end else (max(c.t for c in pitches) + 1.0)
+        after = Reading(t, last.inning, last.half, 0, 0, 3, (False, False, False),
+                        last.away, last.home)
+        return [Transition(t=t, before=base, after=after, outs_made=1, runs=0, half_change=True,
+                           count_reset=True)]
+    # 9회 이후 앞선 팀 수비 중 1사 1루 포함 — 마지막 점수판 뒤 단일 IN_PLAY 타구와 제한 창 안의
+    # 경기 종료/병살 해설이 있고 후속 투구·K마크·안타/끝내기 말이 없으면 병살 3아웃 경기 종료다
+    # (2025 KS 3차전 9회초 3-7, 독립 리뷰 반례 반영)
+    if (last.outs == 1 and last.bases[0] and len({c.t for c in pitches}) == 1
+            and all(c.kind == IN_PLAY for c in pitches)):
+        p_t = pitches[0].t
+        end_speech = [c for c in after_base if c.t <= p_t + GAME_END_SEC]
+        extra_play = any(c.kind in (PITCH_SEEN, VIEW_START, K_MARK)
+                         and p_t < c.t <= p_t + GAME_END_SEC for c in cues)
+        if (not extra_play and (_speech(end_speech, *GAME_END_WORDS) or _dp_said(end_speech))
+                and _hit_said(end_speech) is None
+                and not (last.half == "bot" and _speech(end_speech, "끝내기", *HR_WORDS))):
+            t = p_t + 1.0
+            after = Reading(t, last.inning, last.half, 0, 0, 3, (False, False, False),
+                            last.away, last.home)
+            return [Transition(t=t, before=last, after=after, outs_made=2, runs=0,
+                               half_change=True, count_reset=True)]
+    return []
 
 
 def _mentions(c: Cue, code: str) -> int:
@@ -1741,7 +1798,12 @@ def _in_progress_view(tr: Transition, cues: Sequence[Cue]) -> Optional[Cue]:
     a_count = (0, 0) if a.late_count() else (a.balls, a.strikes)
     if (a_count[0] < b.balls or a_count[1] < b.strikes) and a_count != (0, 0):
         return None
-    thrown = [c.t for c in cues if c.kind == PITCH_SEEN and tr.before.t < c.t < tr.t]
+    seen = max(tr.before.t, tr.before_seen if tr.before_seen is not None else tr.before.t)
+    views = [c for c in cues if c.kind in (IN_PLAY, NO_PLAY, VIEW_UNKNOWN)]
+    # 직전 상태 재판독(seen)보다 BOARD_LAG_SEC 넘게 앞서 이미 화면이 끝난 과거 파울·볼 투구는
+    # 진행 중인 투구가 아니다(PO 2차전 5회말 3-2) — 지연 재판독 안의 결정구는 보존한다(독립 리뷰)
+    thrown = [c.t for c in cues if c.kind == PITCH_SEEN and tr.before.t < c.t < tr.t
+              and not any(c.t < v.t <= seen - BOARD_LAG_SEC for v in views)]
     if not thrown:
         # 직전 상태가 그 투구 화면 안에서 처음 보였고 화면이 끝나기 전에 바뀌었으면 그 투구의
         # 결과다 —
@@ -1760,7 +1822,6 @@ def _in_progress_view(tr: Transition, cues: Sequence[Cue]) -> Optional[Cue]:
         # 타자 화면이 앞 플레이를 가져가 홈런이 '출루', 땅볼이 '삼진'이 됐다(독립 리뷰)
         # 직전 상태가 마지막으로 다시 읽힌 때부터 잰다(PO 4차전: 2-2가 1097초에 처음, 1101초에
         # 다시 읽히고 1101.1초에 투구 화면 시작)
-        seen = max(tr.before.t, tr.before_seen if tr.before_seen is not None else tr.before.t)
         after_before = [c.t for c in cues if c.kind == VIEW_START and seen < c.t <= tr.t]
         later = [t for t in after_before if t <= tr.t - PITCH_WINDUP]
         if (len(after_before) == 1 and later and later[0] - seen <= VIEW_GAP
@@ -1784,7 +1845,6 @@ def _in_progress_view(tr: Transition, cues: Sequence[Cue]) -> Optional[Cue]:
     else:
         marker = PITCH_SEEN
     pitch = max(thrown)
-    views = [c for c in cues if c.kind in (IN_PLAY, NO_PLAY, VIEW_UNKNOWN)]
     batted = [c for c in views if c.kind == IN_PLAY and tr.before.t < c.t <= tr.t]
     # 앞 투구 뒤 '맞아 나감'이 있어도, 마지막 투구 뒤 점수판이 삼진 표시를 띄웠으면 그 투구가
     # 결정구다
