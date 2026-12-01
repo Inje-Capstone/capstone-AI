@@ -69,8 +69,10 @@ TRIPLE_WORDS = ("삼중살", "트리플 플레이", "트리플플레이")
 HBP_WORDS = ("몸에 맞", "사구", "데드볼", "헤드샷")  # 5.05(b)(2)
 # 몸 어디에 맞았다는 말 — 해설은 '사구' 대신 "팔에 맞았습니다"라고 한다(준플레이오프 2차전).
 # 타구가 야수 몸에 맞았다는 말과 겹쳐, 공이 안 맞아 나간 화면일 때만 쓴다
-HIT_BODY = re.compile(r"(팔꿈치|팔|손목|손등|손|어깨|옆구리|허리|엉덩이|허벅지|무릎|종아리|다리"
-                      r"|발등|발|등|머리|헬멧)에 맞(았|고|은|아|습)")
+HIT_BODY = re.compile(
+    r"(팔꿈치|팔|손목|손등|손가락|손|어깨|옆구리|허리|엉덩이|허벅지|무릎|종아리|다리"
+    r"|발등|발가락|발|등|머리|헬멧)에 맞(았|고|은|아|습)"
+)
 # 주자가 베이스 위에서 잡혔다는 말 — '견제'·'도루'만으로는 견제구·도루 성공도 된다
 CAUGHT_WORDS = ("견제 아웃", "견제아웃", "견제사", "도루 실패", "도루 저지", "도루자", "주루사")
 ASR_LEAD = 10.0  # 받아쓰기 조각의 시작 시각은 그 말보다 이만큼까지 앞선다(조각 10초)
@@ -213,10 +215,9 @@ _ASR_WORDS = {"삼진": ("3진", "섬진", *STRIKEOUT_CALLS, *SWING_K_SPELLINGS)
               # 한 투구 화면으로 이어져 관절이 '휘두름'을 봤다), '리즈 역시 볼넷'을 '리즈 역은
               # 본래.'로(조정용 경기). 문장 끝·'출루' 앞만 — '본래'는 보통 말이다
               "볼넷": ("본래 출루", "본래.",
-                       # '볼렛'·'골렛'·'골넷'(받아쓰기 전체 2026-11-23: 30번 모두 볼넷 —
-                       # 2025 플레이오프
-                       # 2차전 2회말 '또 빠져요 골렛' 3-2 볼넷이 '출루'였다)
-                       "볼렛", "골렛", "골넷"),
+                       # '볼렛'·'골렛'·'골넷'·'골레시'·'콜렉시'·'스트레이트 몰래'
+                       # (27세트 받아쓰기 전수 실측 — 모두 볼넷에만 출현)
+                       "볼렛", "골렛", "골넷", "골레시", "콜렉시", "스트레이트 몰래"),
               # '담장 넘어갑니다'를 '당장'·'탐작'·'탑자'·'탐정'으로(받아쓰기 전체 2026-11-25: 11번
               # 모두 홈런 — 2025 플레이오프 3차전 5회초 노시환 재역전 투런 '탑자 넘어갑니다. 최역전
               # 수렴'이 '출루'였다). '담장 쪽(으로) 넘어갑니다'도 같은 말. '넘어가·넘습' 꼴만 —
@@ -752,22 +753,37 @@ def judge_transition(
             if forced and no_play:
                 return make("result", "walk", 0.5, [no_play], **seen)
             return make("result", "reach", 0.5, [swung], **seen)
-        # 볼 셋 전·스트라이크 둘 전에 공이 안 맞았는데 1루 — 몸에 맞는 공이다(낫아웃은 2스트라이크)
+        # 볼 셋 전이라도 직전 상태가 마지막으로 보인 뒤(before_seen) 끝난 투구 화면이 모두
+        # 공이 안 맞았고(IN_PLAY·스윙 0회) 그 투구 수만으로 볼 넷을 채울 수 있으면(2-2 뒤
+        # 안 맞은 투구 둘 — 2025 PO 3차전 8회말) 볼넷으로 추정한다(inferred=True — 해설이
+        # 사구·몸 맞음을 말하면 해설 쪽이 우선한다, 독립 리뷰)
+        seen_t = max(tr.before.t, tr.before_seen if tr.before_seen is not None else tr.before.t)
+        any_in_play = any(c.kind == IN_PLAY and tr.before.t < c.t <= tr.t for c in cues)
+        thrown = max(sum(1 for c in cues if c.kind in kinds and tr.before.t < c.t <= tr.t)
+                     for kinds in ((IN_PLAY, NO_PLAY, VIEW_UNKNOWN), (PITCH_SEEN,)))
+        # '발에 맞고 파울'·'타구가 다리에 맞고'는 사구가 아니다(독립 리뷰). 직전 상태 전에
+        # 끝난 앞 타석 조각은 piece 기준으로 걸러낸다
+        body = next((c for c in cues if c.kind == "speech" and HIT_BODY.search(c.text)
+                     and not any(w in c.text for w in NOT_HBP_WORDS)
+                     and c.t + piece > tr.before.t and c.t <= tr.t + CUE_AFTER), None)
+        if forced and no_play and not any_in_play and tr.before.balls < 3 and body is None:
+            end_t = max(tr.t, no_play.t)
+            pa_views = [c for c in cues if c.kind in (IN_PLAY, NO_PLAY, VIEW_UNKNOWN)
+                        and seen_t < c.t <= end_t and not _thrown_before(cues, c.t, seen_t)]
+            pa_swing = any(c.kind == "swing" and seen_t < c.t <= end_t for c in cues)
+            if (not pa_swing and pa_views and all(c.kind == NO_PLAY for c in pa_views)
+                    and tr.before.balls + len({c.t for c in pa_views}) >= 4):
+                return make("result", "walk", 0.4, [no_play], inferred=True)
+        # 볼 셋 전·스트라이크 둘 전에 공이 안 맞았는데 1루 — 몸에 맞는 공으로 추정한다(낫아웃은
+        # 2스트라이크; 카운트 누락 볼넷일 수 있어 inferred=True — 해설이 볼넷이면 정제 허용)
         if forced and no_play and tr.before.balls < 3 and tr.before.strikes < 2:
-            return make("result", "hbp", 0.5, [no_play])
+            return make("result", "hbp", 0.5, [no_play], inferred=True)
         # 2스트라이크면 낫아웃일 수도 있다 — 해설이 몸 어디에 맞았다고 했고 그 공을 휘두르지 않았을
-        # 때만(준플레이오프 2차전 4회말 2-2 '지금 팔에 맞았습니다'). 받아쓰기 조각은 시작 시각이
-        # 말보다 앞서 직전 상태가 보이기 조금 전 조각까지 듣는다. 직전 상태 뒤에 던진 공으로 볼 넷을
-        # 채울 수 있으면(2-2 뒤 투구 화면 둘 — PO 3차전 8회말 볼넷) 말하지 않는다
-        if forced and no_play and tr.before.strikes == 2 and not swung:
-            thrown = max(sum(1 for c in cues if c.kind in kinds and tr.before.t < c.t <= tr.t)
-                         for kinds in ((IN_PLAY, NO_PLAY, VIEW_UNKNOWN), (PITCH_SEEN,)))
-            # '발에 맞고 파울'·'타구가 다리에 맞고'는 사구가 아니다(독립 리뷰)
-            body = next((c for c in cues if c.kind == "speech" and HIT_BODY.search(c.text)
-                         and not any(w in c.text for w in NOT_HBP_WORDS)
-                         and tr.before.t - ASR_LEAD <= c.t <= tr.t + CUE_AFTER), None)
-            if body and tr.before.balls + thrown <= 3:
-                return make("result", "hbp", 0.5, [body, no_play])
+        # 때만(준플레이오프 2차전 4회말 2-2 '지금 팔에 맞았습니다'). 직전 상태 뒤에 던진 공으로
+        # 볼 넷을 채울 수 있으면(2-2 뒤 투구 화면 둘 — PO 3차전 8회말 볼넷) 말하지 않는다
+        if (forced and no_play and tr.before.strikes == 2 and not swung
+                and body is not None and tr.before.balls + thrown <= 3):
+            return make("result", "hbp", 0.5, [body, no_play])
     if tr.outs_made == 1 and tr.before.strikes == 2:
         miss = _strike_three_miss(near)
         dts = _speech(near, "낫아웃", "낫 아웃")
@@ -1848,8 +1864,18 @@ def _same_transition_shape(v: Judgment, j: Judgment) -> bool:
 def _check_play(j: Judgment, v: Judgment, said: set[str]) -> Judgment:
     """점수판 전이 판정 하나의 대조 — 영상이 종류까지 낸 판정은 해설이 말한 것과 맞춘다."""
     same_tr = _same_transition_shape(v, j)
+    # 카운트 누락 시 영상만으로 4사구(walk/hbp)를 추정한 판정(inferred=True)은
+    # 같은 4사구 해설 정제(walk↔hbp) 및 몸 맞음 충돌 보류(reach)를 허용한다(독립 리뷰)
+    inferred_bb = bool(v.detail.get("inferred")) and v.code in ("walk", "hbp")
     if v.code in GENERIC_CODES or v.confidence < MIN_CONFIDENCE:
         if v.code == j.code:
+            j.detail["check"] = CHECK_VIDEO_ONLY
+        else:
+            j.detail.update(check=CHECK_REFINED, video_code=v.code)
+    elif inferred_bb and j.code != v.code and (
+            (j.code in ("walk", "hbp") and _agrees(j.code, said))
+            or (j.code == "reach" and not said)):
+        if j.code == "reach":
             j.detail["check"] = CHECK_VIDEO_ONLY
         else:
             j.detail.update(check=CHECK_REFINED, video_code=v.code)

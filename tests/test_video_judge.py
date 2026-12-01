@@ -2242,6 +2242,54 @@ def test_hit_by_pitch_with_two_strikes_needs_a_walk_to_be_impossible():
                ).code == "reach"
 
 
+def test_two_ball_two_unbatted_pitches_to_first_is_walk():
+    """2-2에서 공이 안 맞은 투구가 둘(볼 넷 충족)이고 스윙·사구 말이 없으면 볼넷이다."""
+    before, after = R(0, outs=1, balls=2, strikes=2), R(20, outs=1, bases=(True, False, False))
+    two_pitches = _pitch(3, 5) + _pitch(10, 14)
+    j = one(before, after, two_pitches)
+    assert j.code == "walk" and j.confidence < 0.8
+    # 반례: 구간 내 IN_PLAY · 앞/뒤 투구 스윙 · 투구 1개 · 리플레이 pitch_seen · 비포스 진루
+    assert one(before, after, [_view(5, "in_play")] + _pitch(10, 14)).code == "reach"
+    assert one(before, after, two_pitches + [Cue(3, "swing", "[관절] 앞 공 파울")]).code == "reach"
+    assert one(before, after, two_pitches + [Cue(10, "swing", "[관절] 스윙")]).code == "reach"
+    assert one(before, after, _pitch(10, 14)).code == "reach"
+    assert one(before, after, _pitch(5, 7) + [Cue(12, "pitch_seen")]).code == "reach"
+    non_forced = R(20, outs=1, bases=(True, False, True))
+    assert one(R(0, outs=1, balls=2, strikes=2, bases=(True, False, False)),
+               non_forced, two_pitches).code == "reach"
+    # 반례: before_seen 이전 파울 투구는 4볼 투구 수에 합산하지 않는다
+    reseen = twice(R(0, outs=1, balls=2, strikes=2), R(10, outs=1, balls=2, strikes=2),
+                   R(20, outs=1, bases=(True, False, False)))
+    assert [x.code for x in judge(reseen, _pitch(4, 6) + _pitch(14, 16))] == ["reach"]
+    # judge_checked에서도 '팔에 맞았습니다' 보류·'몸에 맞는 공' 사구 정제가 무력화되지 않는다
+    reads = twice(before, after)
+    (body_checked,) = judge_checked(reads, two_pitches + [Cue(8, "speech", "팔에 맞았습니다")])
+    assert body_checked.code == "reach"
+    (hbp_checked,) = judge_checked(reads, two_pitches + [Cue(8, "speech", "몸에 맞는 공입니다")])
+    assert hbp_checked.code == "hbp" and hbp_checked.detail["check"] == "refined"
+    (hbp_ev,) = [e for e in to_relay_events([hbp_checked]) if e.kind == "result"]
+    assert hbp_ev.detail["result"] == "hbp"
+
+
+def test_walk_asr_variants_refine_inferred_hbp_without_conflict():
+    """볼넷 받아쓰기 변형은 카운트 누락 추정 사구를 충돌 없이 볼넷 카드로 정제한다."""
+    early = R(0, outs=1, balls=0, strikes=1, bases=(False, False, True))
+    walked = R(10, outs=1, bases=(True, False, True))
+    reads = twice(early, walked)
+    for line in ("낮게 빠지면서 스트레이트 몰래", "바깥쪽 콜렉시입니다"):
+        (checked,) = judge_checked(reads, _pitch(4, 6) + [Cue(3, "speech", line)])
+        assert checked.code == "walk" and checked.detail["check"] == "refined", line
+        (ev,) = [e for e in to_relay_events([checked]) if e.kind == "result"]
+        assert ev.detail["result"] == "walk", line
+    assert one(R(0, balls=3, strikes=2), R(10, strikes=1, bases=(True, False, False)),
+               [Cue(4, "swing"), Cue(3, "speech", "-골레시.")]).code == "walk"
+    # 신체 부위 추가(발가락·손가락)는 2스트라이크 no_play 사구에서만 작동하고 가정문은 배제
+    two_s = R(0, outs=1, balls=2, strikes=2)
+    first = R(20, outs=1, bases=(True, False, False))
+    assert one(two_s, first, _pitch(3, 5) + [Cue(4, "speech", "발가락에 맞았어요")]).code == "hbp"
+    assert one(two_s, first, [Cue(4, "speech", "발가락에 맞으면 아파요")]).code == "reach"
+
+
 def test_swing_with_two_strikes_merged_with_an_unseen_out_is_a_strikeout():
     """준플레이오프 2차전 2회초 '무사 0-2 → 2사' — 해설은 말이 없었지만 관절이 그 공의 스윙을
     봤고 공이 안 맞아 나갔다. 휘두르지 않았으면(볼일 수 있다) 예전대로 아웃."""
