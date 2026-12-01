@@ -1304,6 +1304,122 @@ def test_two_outs_across_a_half_change_need_the_word_double_play():
     assert judge_transition(tr, []).code == "double_play"
 
 
+def test_half_change_two_outs_single_in_play_with_runner_on_first_is_double_play():
+    """1사 1루 포함 → 바로 다음 반 이닝 0사 빈 베이스·무득점에 단일 인플레이 타구면 병살이다."""
+    (tr,) = transitions(stabilize(twice(R(0, inning=3, half="top", outs=1,
+                                          bases=(True, False, False)),
+                                        R(20, inning=3, half="bot", outs=0))))
+    assert judge_transition(tr, [_view(8, "in_play")]).code == "double_play"
+    # 만루 1사 → 다음 반 이닝 무득점 0사 빈 베이스 + 단일 인플레이도 병살
+    (loaded,) = transitions(stabilize(twice(R(0, inning=3, half="top", outs=1,
+                                              bases=(True, True, True)),
+                                            R(20, inning=3, half="bot", outs=0))))
+    assert judge_transition(loaded, [_view(8, "in_play")]).code == "double_play"
+    # 반례 1: 1루가 비어 있음(1사 3루 단독) — 포스 병살이 아니므로 합쳐진 아웃 유지
+    (third_only,) = transitions(stabilize(twice(R(0, inning=3, half="top", outs=1,
+                                                  bases=(False, False, True)),
+                                                R(20, inning=3, half="bot", outs=0))))
+    assert judge_transition(third_only, [_view(8, "in_play")]).code == "out"
+    # 반례 2: 공이 안 맞은 화면(no_play)이거나 투구 화면이 둘 이상이면 합쳐진 아웃 유지
+    assert judge_transition(tr, [_view(8, "no_play")]).code == "out"
+    assert judge_transition(tr, [_view(8, "in_play"), _view(15, "in_play")]).code == "out"
+    # 반례 3: 단일 인플레이 뒤에 다른 투구 순간이 더 있으면 두 번째 타석이 섞인 것이다
+    assert judge_transition(tr, [_view(8, "in_play"), Cue(15, "pitch_seen")]).code == "out"
+    # 반례 4: 직전 상태 이전에 던져진 투구 화면(_thrown_before)은 이 전이의 타구가 아니다
+    assert judge_transition(tr, [Cue(-1, "pitch_seen"), _view(1, "in_play")]).code == "out"
+    # 반례 5: 반 이닝 건너뜀 · 새 반 이닝 이미 진행(아웃/주자) · 득점 있음은 병살로 보지 않는다
+    (skipped,) = transitions(stabilize(twice(R(0, inning=3, half="top", outs=1,
+                                               bases=(True, False, False)),
+                                             R(20, inning=4, half="top", outs=0))))
+    assert judge_transition(skipped, [_view(8, "in_play")]).code == "out"
+    (progressed,) = transitions(stabilize(twice(R(0, inning=3, half="top", outs=1,
+                                                  bases=(True, False, False)),
+                                                R(20, inning=3, half="bot", outs=1))))
+    assert judge_transition(progressed, [_view(8, "in_play")]).code == "out"
+    (new_runner,) = transitions(stabilize(twice(R(0, inning=3, half="top", outs=1,
+                                                  bases=(True, False, False)),
+                                                R(20, inning=3, half="bot", outs=0,
+                                                  bases=(True, False, False)))))
+    assert judge_transition(new_runner, [_view(8, "in_play")]).code == "out"
+    (scored,) = transitions(stabilize(twice(R(0, inning=3, half="top", outs=1,
+                                              bases=(True, False, False)),
+                                            R(20, inning=3, half="bot", outs=0, away=1))))
+    assert judge_transition(scored, [_view(8, "in_play")]).code == "out"
+    # 반례 6: 2사 견제사/도루실패·무득점 안타·선행 PITCH_SEEN·후속 VIEW_START·K마크·동일 시각 혼재
+    assert judge_transition(
+        tr, [_view(8, "in_play"), Cue(14, "pickoff_throw"), Cue(15, "speech", "1루 견제 아웃!")]
+    ).code == "out"
+    assert judge_transition(
+        tr, [_view(8, "in_play"), Cue(9, "speech", "우익수 앞 안타! 1사 1, 2루가 됩니다.")]
+    ).code == "out"
+    assert judge_transition(
+        tr, [Cue(4, "pitch_seen"), Cue(12, "pitch_seen"), _view(14, "in_play")]
+    ).code == "out"
+    assert judge_transition(
+        tr, [_view(8, "in_play"), Cue(15, "shot_start")]
+    ).code == "out"
+    assert judge_transition(
+        tr, [_view(8, "in_play"), Cue(15, "k_mark")]
+    ).code == "out"
+    assert judge_transition(
+        tr, [_view(8, "in_play"), _view(8, "no_play")]
+    ).code == "out"
+    # 반례 7: 같은 직전 상태가 파울 IN_PLAY 뒤 오래(BOARD_LAG_SEC 이상) 유지됐으면 병살이 아니다
+    reseen = twice(R(0, inning=3, half="top", outs=1, strikes=2, bases=(True, False, False)),
+                   R(14, inning=3, half="top", outs=1, strikes=2, bases=(True, False, False)),
+                   R(30, inning=3, half="bot", outs=0))
+    assert [j.code for j in judge(reseen, [Cue(7, "pitch_seen"), _view(8, "in_play")])] == ["out"]
+    # 반대로 병살 송구 직후 2초 동안 직전 점수판이 유지된 경우는 정상 병살이다
+    brief_lag = twice(R(0, inning=3, half="top", outs=1, strikes=2, bases=(True, False, False)),
+                      R(9, inning=3, half="top", outs=1, strikes=2, bases=(True, False, False)),
+                      R(30, inning=3, half="bot", outs=0))
+    assert [j.code for j in judge(brief_lag, [Cue(7, "pitch_seen"), _view(8, "in_play")])] == [
+        "double_play"
+    ]
+
+
+def test_double_play_commentary_phrases_and_false_positive_guards():
+    """더블아웃·한꺼번에 아웃카운트 2개 표현은 병살로 받고, 의도·회피·미완료 문맥은 배제한다."""
+    (tr,) = transitions(stabilize(twice(R(0, inning=1, half="bot", outs=1,
+                                          bases=(True, True, True)),
+                                        R(20, inning=2, half="top", outs=1))))
+    for line in (
+        "바운드를 선택해서 더블아웃을 만들어낸 겁니다.",
+        "유격수 더블 아웃으로 이닝 종료!",
+        "2루 맞고 강하게 1루까지. 한꺼번에 아웃파트 2개를 챙기고 있습니다.",
+        "아웃 카운트 두 개를 한 번에 엮어내고 있습니다.",
+    ):
+        assert judge_transition(tr, [Cue(8, "speech", line)]).code == "double_play", line
+    for non_dp in (
+        "우승까지 아웃 카운트 2개가 남아 있습니다.",
+        "아웃 카운트 2개를 노리는 수비 시프트입니다.",
+        "더블아웃을 노리는 수비 시프트입니다.",
+        "더블아웃을 면했습니다.",
+        "한꺼번에 아웃카운트 2개를 노려봅니다.",
+    ):
+        assert judge_transition(tr, [Cue(8, "speech", non_dp)]).code == "out", non_dp
+    # 2스트라이크 삼진 언급이 같이 있어도 명시적 더블아웃·더블플레이면 병살로 일관 판정
+    (two_s,) = transitions(stabilize(twice(R(0, inning=3, half="top", outs=1, strikes=2,
+                                             bases=(True, False, False)),
+                                           R(20, inning=3, half="bot", outs=0))))
+    assert judge_transition(
+        two_s, [Cue(8, "speech", "앞 타자 삼진에 이어 이번엔 더블아웃으로 이닝 종료!")]
+    ).code == "double_play"
+    # 의도·회피 멘트는 적시타 기각 및 judge_checked 대조 충돌을 일으키지 않는다
+    (rbi,) = transitions(stabilize(twice(R(0, inning=3, half="top", outs=1,
+                                           bases=(True, False, True)),
+                                         R(20, inning=3, half="bot", outs=0, away=1))))
+    assert judge_transition(
+        rbi, [_view(8, "in_play"), Cue(9, "speech", "더블아웃을 면하면서 좌전 적시타!")]
+    ).code == "reach"
+    k_reads = twice(R(0, inning=3, half="top", outs=1, strikes=2, bases=(True, False, False)),
+                    R(10, inning=3, half="top", outs=2, bases=(True, False, False)))
+    (checked,) = judge_checked(
+        k_reads, [_view(8, "no_play"), Cue(5, "speech", "수비진이 더블아웃을 노리는 위치입니다.")]
+    )
+    assert checked.code == "strikeout" and checked.detail["check"] != "conflict"
+
+
 def test_home_run_with_outs_in_the_same_transition_is_marked_merged():
     (tr,) = transitions(stabilize(twice(R(0, outs=1), R(10, inning=4, away=1))))
     j = judge_transition(tr, [Cue(6, "speech", "솔로포!")])

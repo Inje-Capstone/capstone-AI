@@ -224,7 +224,9 @@ _ASR_WORDS = {"삼진": ("3진", "섬진", *STRIKEOUT_CALLS, *SWING_K_SPELLINGS)
               "담장 넘": tuple(f"{w} {end}"
                               for w in ("당장", "탐작", "탑자", "탐정", "탐정.", "탐장",
                                         "담장 쪽", "담장 쪽으로")
-                              for end in ("넘어가", "넘어갑", "넘어갔", "넘습"))}
+                              for end in ("넘어가", "넘어갑", "넘어갔", "넘습")),
+              # '한꺼번에 아웃카운트 2개'를 '한꺼번에 아웃파트 2개'로(2025 한국시리즈 3차전 병살)
+              "한꺼번에 아웃카운트 2": ("한꺼번에 아웃파트 2", "한꺼번에 아웃 파트 2")}
 
 
 # 같은 글자의 다른 말 — '사구(死球)'는 몸에 맞는 공인데 '고의사구(四球)'는 고의4구다.
@@ -494,7 +496,7 @@ def judge_transition(
         not_hit_told = [c for c in cues if c.kind == "speech"
                         and c.t + piece > seen and c.t <= told_end]
         not_hit = (_speech(not_hit_told, *SF_WORDS) or _speech(not_hit_told, *NOT_HIT_WORDS)
-                   or _speech(not_hit_told, *DP_WORDS) or _outfield_catch(not_hit_told))
+                   or _dp_said(not_hit_told) or _outfield_catch(not_hit_told))
         hit = None if not_hit else _hit_said(told)
         if hit:
             return make("result", "reach", 0.5, [hit, first_seen], merged=True)
@@ -510,7 +512,7 @@ def judge_transition(
             not_hit_told = [c for c in cues if c.kind == "speech"
                             and c.t + piece > seen and c.t <= next_view]
             not_hit = (_speech(not_hit_told, *SF_WORDS) or _speech(not_hit_told, *NOT_HIT_WORDS)
-                       or _speech(not_hit_told, *DP_WORDS) or _outfield_catch(not_hit_told))
+                       or _dp_said(not_hit_told) or _outfield_catch(not_hit_told))
             hit = None if not_hit else _hit_said(told)
             if hit:
                 return make("result", "reach", 0.5, [hit, first_seen], merged=True)
@@ -620,11 +622,11 @@ def judge_transition(
     # 타석 결과
     if tr.outs_made == 2:
         k = _speech(near, "삼진") or _has(near, "swing_miss") or _has(near, "strikeout")
-        if tr.before.strikes == 2 and k and not _speech(near, "병살"):
+        if tr.before.strikes == 2 and k and not _dp_said(near):
             # 삼진 + 도루 실패(스트라이크 아웃 스로 아웃) — 병살타 카드를 띄우면 틀린 설명이 된다
             return make("result", "strikeout", 0.5, [k])
         # 판정 시각 근처 말만 — 플레이 전의 '병살 노려야죠'를 병살로 받지 않는다(독립 리뷰)
-        dp = _speech(near, *DP_WORDS)
+        dp = _dp_said(near)
         if tr.half_change and not dp:
             # 반 이닝이 바뀐 전이는 새 상태가 이닝 사이 화면 뒤에야 보여 병살 해설이 창 끝에
             # 걸린다 — 창과 겹치는 받아쓰기 조각까지 본다(조각 시각은 시작이라 말은 ASR_LEAD까지
@@ -632,8 +634,41 @@ def judge_transition(
             # 창보다 앞선 플레이 전의 '병살 노려야죠'는 그대로 안 본다. 직전 상태보다 ASR_LEAD 넘게
             # 앞선 조각도 — 직전 상태가 보이기 전의 말은 앞 플레이 것이다(독립 리뷰)
             lo = max(tr.t - window[0], tr.before.t) - ASR_LEAD
-            dp = _speech([c for c in cues if lo < c.t <= tr.t], *DP_WORDS)
+            dp = _dp_said([c for c in cues if lo < c.t <= tr.t])
         if tr.half_change and not dp and not tr.lost_runner:
+            # 바로 다음 반 이닝이 0사 빈 베이스·무득점으로 시작했고, 직전 상태가 1사 1루 포함
+            # (포스 병살 상황)이며 그 사이 투구 화면이 단 하나의 인플레이 타구뿐이면 한 타석
+            # 병살이다(2025 PO 1·3·4차전·WC 1차전·조정용 실측 — 병살 송구 0.3~3.4초 동안 직전
+            # 점수판이 유지되므로 seen - views[0].t < BOARD_LAG_SEC까지 허용, 그보다 긴 파울
+            # 재판독·1사 3루 단독·2사 견제사/도루실패·무득점 안타·선행/후속 투구·K마크는 제외)
+            nxt = ((tr.before.inning, "bot") if tr.before.half == "top"
+                   else (tr.before.inning + 1, "top"))
+            views = [c for c in cues if c.kind in (IN_PLAY, NO_PLAY, VIEW_UNKNOWN)
+                     and tr.before.t < c.t <= tr.after.t
+                     and not _thrown_before(cues, c.t, tr.before.t)]
+            unique_t = {c.t for c in views}
+            interval = [c for c in cues if tr.before.t < c.t <= tr.after.t]
+            caught_or_k = (
+                any(c.kind in ("pickoff_throw", K_MARK) for c in interval)
+                or _speech(interval, *CAUGHT_WORDS) is not None
+                or _hit_said(interval) is not None
+            )
+            single_in_play = (
+                tr.runs == 0 and tr.before.outs == 1 and b[0]
+                and (tr.after.inning, tr.after.half) == nxt
+                and tr.after.outs == 0 and not any(a)
+                and len(unique_t) == 1
+                and all(c.kind == IN_PLAY for c in views)
+                and seen - views[0].t < BOARD_LAG_SEC
+                and not caught_or_k
+                and sum(1 for c in interval if c.kind == PITCH_SEEN and c.t <= views[0].t) <= 1
+                and not any(c.kind == PITCH_SEEN and views[0].t < c.t <= tr.after.t
+                            for c in cues)
+                and not any(c.kind == VIEW_START and views[0].t < c.t <= tr.after.t - VIEW_GAP
+                            for c in cues)
+            )
+            if single_in_play:
+                return make("result", "double_play", 0.5, [views[0]])
             # 이닝이 바뀐 전이의 아웃 둘은 하이라이트에선 대개 여러 플레이가 합쳐진 것이다
             return make("result", "out", 0.5, merged=True)
         return make("result", "double_play", 0.8, [dp])
@@ -902,7 +937,25 @@ def _hit_said(cues: Sequence[Cue]) -> Optional[Cue]:
 BOARD_LAG_SEC = 5.0
 LOST_RUNNER_SEC = 60.0  # 사라진 주자의 아웃이 다음 판독(다음 반 이닝일 수도)에 올라오기까지
 DP_SAID_SEC = 30.0  # 해설이 병살이라 할 때 두 아웃을 합치는 최대 간격(KS2 실측 18초)
-DP_WORDS = ("병살", "더블플레이", "더블 플레이")
+# 병살 표현 — '아웃 카운트 2개' 단독은 '2개가 남아 있습니다'·'노리는'과 겹쳐 '한꺼번에/한 번에'
+# 동반 구문만 받는다(2025 KS 3차전 '한꺼번에 아웃파트 2개', PO 1차전 '아웃 카운트 두 개를 한 번에')
+DP_WORDS = (
+    "병살", "더블플레이", "더블 플레이", "더블아웃", "더블 아웃",
+    "한꺼번에 아웃카운트 2", "한꺼번에 아웃 카운트 2",
+    "한꺼번에 아웃카운트 두", "한꺼번에 아웃 카운트 두",
+    "아웃 카운트 두 개를 한 번에", "아웃카운트 두 개를 한 번에",
+    "아웃 카운트 2개를 한 번에", "아웃카운트 2개를 한 번에",
+)
+# 병살 의도·회피·미완료 문맥 — 모든 병살 해설 조회(_dp_said)에서 일관 배제(독립 리뷰)
+NOT_DP_WORDS = ("노려", "노리", "면했", "면한", "면하", "면해", "피했", "피하", "피해", "남아")
+
+
+def _dp_said(cues: Sequence[Cue]) -> Optional[Cue]:
+    """해설이 병살이 실제로 일어났다고 말했나(의도·회피·미완료 멘트 제외)."""
+    return _speech(
+        [c for c in cues if c.kind != "speech" or not any(w in c.text for w in NOT_DP_WORDS)],
+        *DP_WORDS,
+    )
 
 
 def _split_half(trs: Sequence[Transition], cues: Sequence[Cue]) -> list[Transition]:
@@ -1071,11 +1124,9 @@ def _merge_split(trs: Sequence[Transition], cues: Sequence[Cue]) -> list[Transit
         # 첫 아웃의 직전 상태가 보인 뒤 ~ 둘째 아웃 사이의 말만, '병살 노려야'·'병살을 면했다'는
         # 빼고,
         # 30초 안만(독립 리뷰 — 앞 플레이 말·몇 분 떨어진 두 아웃)
-        said = [c for c in _near(cues, prev.t) if prev.before.t < c.t <= tr.t
-                and not any(w in c.text for w in ("노려", "노리", "면했", "면한", "피했"))
-                ] if prev is not None else []
-        dp_said = prev is not None and tr.t - prev.t <= DP_SAID_SEC and _speech(
-            said, *DP_WORDS) is not None
+        said = ([c for c in _near(cues, prev.t) if prev.before.t < c.t <= tr.t]
+                if prev is not None else [])
+        dp_said = prev is not None and tr.t - prev.t <= DP_SAID_SEC and _dp_said(said) is not None
         # 앞 전이에서 주자가 아웃·득점 없이 사라졌으면(1사 1루 → 2사 주자 없음 — 직선타 뒤
         # 귀루 못 한 주자의 아웃이 아직 안 올라감) 그 플레이는 안 끝났다 — 다음 아웃까지 한
         # 플레이(PO 3차전, 41초)
@@ -1777,7 +1828,8 @@ def _commentary_says(t: float, heard: Sequence[Cue], window: tuple[float, float]
         lo = tr.before.t - piece if tr.half_change else tr.before.t
         near += [c for c in heard if (c.t > lo if tr.half_change else c.t >= lo)
                  and c.t <= tr.t + window[1] and c not in near]
-    return {code for code, _, words in _CUE_ONLY if _speech(near, *words)}
+    return {code for code, _, words in _CUE_ONLY
+            if (_dp_said(near) if code == "double_play" else _speech(near, *words))}
 
 
 def _agrees(code: str, said: set[str]) -> bool:
@@ -1961,7 +2013,7 @@ GENERIC_CODES = frozenset({"out", "reach", "runner", "pitcher"})
 
 def _keyword_judgment(cues: Sequence[Cue], conf: float, label: str) -> Optional[Judgment]:
     for code, kind, words in _CUE_ONLY:
-        hit = _speech(cues, *words)
+        hit = _dp_said(cues) if code == "double_play" else _speech(cues, *words)
         if hit is not None:
             return Judgment(hit.t, kind, code, conf, [f"단서만({label}): " + _ev(hit)])
     return None
