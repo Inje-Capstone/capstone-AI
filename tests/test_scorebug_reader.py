@@ -485,3 +485,20 @@ def test_pixel_states_keep_the_state_under_a_mark_that_leaves_it_visible(tmp_pat
     reader = sr.ScorebugReader("K", "http://x", "m", layout=replace(hides, mark_hides_state=False))
     state = ((1,), 2, None)
     assert reader.pixel_states("g.mp4", 0.0, 3.0, thumbs, 0) == [state, None, state]
+
+
+def test_normalize_reading_parses_optional_pitch_count_and_v3_prompt():
+    """pitch_count는 0~200 정수·'P 42' 문자열만 싣고, bool·음수·타율(312) 등은 생략한다."""
+    from app.adapters.video.scorebug_reader import READ_PROMPT_V3
+
+    base = {"visible": True, "inning": 5, "half": "top", "balls": 1, "strikes": 2,
+            "outs": 1, "bases": [], "away": 2, "home": 1}
+    assert "pitch_count" not in normalize_reading(base, 10.0)
+    assert normalize_reading({**base, "pitch_count": 72}, 10.0)["pitch_count"] == 72
+    assert normalize_reading({**base, "pitch_count": "P 0"}, 10.0)["pitch_count"] == 0
+    assert normalize_reading({**base, "pitch_count": "P: 42"}, 10.0)["pitch_count"] == 42
+    assert normalize_reading({**base, "pitch_count": "투구수 45"}, 10.0)["pitch_count"] == 45
+    assert normalize_reading({**base, "pitch_count": "45"}, 10.0)["pitch_count"] == 45
+    for bad in (None, True, False, -1, 201, 312, "abc", 12.5, "²", "1²", "P²", "P-5", "+5"):
+        assert "pitch_count" not in normalize_reading({**base, "pitch_count": bad}, 10.0), bad
+    assert '"pitch_count"' in READ_PROMPT_V3

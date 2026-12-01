@@ -242,6 +242,8 @@ def main() -> int:
                              "--height 720 이상 권장")
     parser.add_argument("--asr", action="store_true",
                         help="--scorebug-layout과 함께: 조각마다 해설을 Whisper로 받아 적는다")
+    parser.add_argument("--read-prompt", choices=("v1", "v2", "v3"), default="v2",
+                        help="점수판 판독 지시문 — v3는 투구 수(pitch_count)까지 읽는다")
     args = parser.parse_args()
 
     token = os.getenv("ROOKIE_LIVE_TOKEN", "").strip()
@@ -256,7 +258,7 @@ def main() -> int:
 
         reader_args = argparse.Namespace(**{**vars(args), "layout": args.scorebug_layout,
                                             "read_every": None, "max_reads": 10,
-                                            "read_prompt": "v2", "read_gap": 1.6,
+                                            "read_prompt": args.read_prompt, "read_gap": 1.6,
                                             "read_changes": False})
         transcriber = None
         if args.asr:
