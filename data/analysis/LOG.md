@@ -9,6 +9,29 @@
 
 ---
 
+## 2026-12-02 (열셋째)
+
+**TVING·MBC 스포츠+ 등 4종 `pitch_crop` 확장 + 5대 중계 `v3` 투수 교체 실측(PR #23) 및 더블스틸·안타 묘사·3볼 볼넷 일반화(PR #24)** (`feat/pitch-crop-tving-and-regular`, `fix/double-steal-walk-reach-generalization`).
+
+- **4종 `pitch_crop` 확장 및 시작 이닝 오독 방어 (PR #23, `d84ff92`)**:
+  - `tving_postseason.json`, `mbc_sports_plus.json`, `sbs_postseason_box.json`, `kbo_topleft_box.json` 4개 레이아웃에 실영상 크롭 눈 확인을 거친 `pitch_crop`을 추가해 총 7개 주요 KBO 중계사 레이아웃에서 `--read-prompt v3`를 지원한다(v1/v2·`_thumbs` 100% 불변).
+  - `_pitch_count_changes()`에서 MBC 스포츠+ 실영상(`T93FGIYBM8E`) 첫 장 1장 상향 이닝 오독(`720s 7bot 91`)이 뒤 `6bot 91→102→10` 16장을 통째로 역행 제거하던 결함을 시작·이닝 경계 1장 상향 스파이크 필터(`next_in == next2_in < r.inning` 및 `next_in >= prev_in`)와 동일 시각 이닝 충돌 보호로 수정했다.
+  - **5대 중계 `v3` 투수 교체 실측 합계 (오탐 0건)**:
+    - SBS(`d4gSvm9vebQ` 0~600s): 해설 2 → **v3 4건** (`confirmed` 2, `video_only` 2)
+    - KBS(`3-1AJtI6rP0` 350~922s): 해설 1 → **v3 5건** (`confirmed` 1, `video_only` 4)
+    - MBC(`f1i0GEv-LxY` 600~1200s): 해설 0 → **v3 5건** (`video_only` 5)
+    - TVING(`luegoydhdxE` 600~1200s, 98요청 실패 0): 해설 4 → **v3 4건** (`confirmed` 2 `84→8`·`11→5`, `speech_only` 2, 구속 145 스파이크 자동 차단)
+    - MBC 스포츠+(`T93FGIYBM8E` 500~1050s, 161요청 실패 0): 해설 1 → **v3 5건** (`confirmed` 1 `102→10`, `video_only` 4 `87→3`·`10→5`·`13→5`·`10→5`, 의심 프레임 13장 눈 확인 100% 실제 교체)
+    - **5대 중계 합계: 기존 해설만 8건 → v3 결합 23건 (2.88배 향상, 교차 확증 6건 · 점수판 단독 신규 포착 15건, 오탐 0건)**.
+  - 적대적 독립 리뷰 P0 1·P1 1·P2 2 전부 반영 및 재검증 PASS, 테스트 **823개**, ruff clean, v7 27세트 회귀 0.
+- **더블스틸·안타 묘사·3볼 넓은 화면 볼넷 일반화 (PR #24)**:
+  - **더블스틸 `same_count` 보강**: 점수판이 카운트를 먼저 바꾸고 주자를 뒤에 옮긴 `same_count=True` 전이에서도 이 전이 범위(`c.t > tr.before.t`)의 `slide`나 실제 도루 해설(예고 `NOT_STEAL_CALL`·비명시 폭투 `'뒤로 빠'`/`'공이 빠'` 배제)이 있으면 더블스틸로 판정하고, `judge_checked()`의 `_check_play()`에서 `same_count_double` 영상 판정이 해설 `balk`/`wild_pitch`/`passed_ball`과 만날 때 정제(`CHECK_REFINED`)·비명시 폭투 우회 차단을 보장했다.
+  - **안타 묘사 `HIT_PASS_THROUGH`·`HIT_DROP_FRONT` 분리 확장**: 기존 `HIT_THROUGH`(`관통/꿰뚫`, `갈라놓`)를 원형 보존하면서, 타구 통과 위치+`빠져나(?:가|갑|갔)`(문장 단위 실책·위기·송구·파울 배제 `NOT_HIT_PASS`)와 외야수+`앞에 떨어(?:집|졌|지는)`(후행 포구·파울·미실현 배제 `NOT_HIT_DROP`)를 추가했다.
+  - **3볼 1루 주자 이동 넓은 화면 볼넷(`wide_walk`) 보완**: `in_play.t > tr.t` (`_in_progress_view`) + 1루 주자 밀려남(`b[0]`) + 3볼 + `forced` + 무스윙/무접촉 + 사구 단서 부재 + `pitch_t`를 덮는 이 타석 해설(`tr.before.t <= c.t <= tr.t + CUE_AFTER`, `c.t > tr.t` 시 다음 타석 투구 전만)에 안타·타구·번트 말 없이 볼넷이 명시되면 볼넷으로 판정(`judge_checked` `CHECK_REFINED`)했다.
+  - **검증**: 저장 v7 27세트(1,199칸) `full 1136 → 1138/1199 (+2, reg=0: WC1 더블스틸·조정용 2타점 적시타)`, `no_asr 1044 → 1045/1199 (+1, reg=0: WC1 관절 단독 더블스틸)`, `no_pose 969 (reg=0)`, `sb_only 889 (reg=0)`. PR #13·#16·#18·#22·#24 결합 기준 **`full 1,145/1,199 (95.50%, 헛판정 12)`**, **`no_asr 1,061/1,199 (88.49%)`**, **`no_pose 975/1,199 (81.32%)`**, **`sb_only 891/1,199 (74.31%)`**. 사후 참고 1차 홀드아웃 `cGsVyoF3bic 39/43 (90.70%)`, 3편 합 `122/139 (87.77%, 놓침 0)` (무수정 1회 블라인드 공식 성적 1차 `118/139 84.89%`, 2차 `43/50 86.00%`, 4편 합 `161/189 85.19%`는 별도 보존). 적대적 독립 리뷰 P0 2·P1 3·P2 3 전부 반영 및 재검증 PASS, 테스트 **824개**, ruff clean.
+
+---
+
 ## 2026-12-02 (열둘째)
 
 **실시간 `live_video.py` 운영 결함 4종 수정(PR #21) 및 삼진·병살·희생플라이 일반화 규칙 보강(PR #22)** (`fix/live-video-resilience`, `fix/strikeout-dp-sacfly-generalization`).

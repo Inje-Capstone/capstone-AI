@@ -523,7 +523,6 @@ def judge_transition(
         if (last is not None and last.kind == IN_PLAY and seen - last.t <= BOARD_LAG_SEC
                 and not any(c.kind == PITCH_SEEN and last.t < c.t <= tr.t for c in cues)):
             first_seen, talk_from = last, last.t - ASR_LEAD
-    piece = _piece_sec(cues)
     next_view = (min((c.t for c in cues if c.kind in (IN_PLAY, NO_PLAY, VIEW_UNKNOWN)
                       and first_seen.t < c.t <= tr.t), default=tr.t)
                  if first_seen is not None else tr.t)
@@ -612,9 +611,31 @@ def judge_transition(
             seen = {"observed": OBSERVED_TAG_ON_SAFE} if _has(near, "slide_tag") else {}
             return make("steal", "steal", 0.5, [steal_cue, _speech(near, "도루")],
                         base=single_runner_advance(b, a), **seen)
-        double = advanced_all_one_base(b, a) and not same_count and sum(b) >= 2
-        if double and steal_cue and not _speech(near, "폭투", "포일"):  # 더블스틸 — 투구가 있었다
-            return make("steal", "steal", 0.5, [steal_cue, _speech(near, "도루")], double=True)
+        # 더블스틸 — 점수판이 카운트를 먼저 바꾸고 주자를 뒤에 옮겨 same_count일 때도
+        # 이 전이 범위의 슬라이딩 또는 실제 도루 해설(예고·비명시 폭투 제외)이 있으면 더블스틸이다
+        double = advanced_all_one_base(b, a) and sum(b) >= 2
+        if double and not _speech(near, "폭투", "포일"):
+            if not same_count:
+                ds_cue = steal_cue
+            elif any(w in c.text for c in near if c.kind == "speech"
+                     for w in ("뒤로 빠", "공이 빠")):
+                ds_cue = None
+            else:
+                ds_slide = next((c for c in near if c.kind == "slide" and c.t > tr.before.t), None)
+                ds_said = next(
+                    (c for c in near if c.kind == "speech" and _speech([c], "도루") is not None
+                     and not any(w in c.text for w in NOT_STEAL_CALL)),
+                    None,
+                )
+                ds_cue = ds_slide or ds_said or _late_board_slide(tr, cues)
+            if ds_cue is not None:
+                ds_word = next(
+                    (c for c in near if c.kind == "speech" and _speech([c], "도루") is not None
+                     and not any(w in c.text for w in NOT_STEAL_CALL)),
+                    None,
+                )
+                extra = {"same_count_double": True} if same_count else {}
+                return make("steal", "steal", 0.5, [ds_cue, ds_word], double=True, **extra)
         # 폭투·포일(9.13)은 투구가 있었다 — 카운트가 그대로면(점수판이 늦게 바뀐 경우) 확신을 낮춘다
         prior = 0.4 if same_count else 0.5
         wp = _speech(near, "폭투")
@@ -773,13 +794,42 @@ def judge_transition(
         same_pitch = (took is not None and in_play is not None and took.t <= in_play.t
                       and not any(c.kind == PITCH_SEEN and took.t < c.t < in_play.t
                                   for c in cues))
-        played = None if same_pitch else in_play
-        walk_speech = None if played or _lag_in_play(cues, tr) or not forced else (
-            _walk_speech(near, tr.runs, tr.before.strikes) or _has(near, "ball_four"))
         swung = _swung_last_pitch(near, tr.t, tr.before.t)
-        batted = _has(near, "contact") or swung or played
         hbp_cue = _has(near, "hit_by_pitch") if forced else None
         hbp_speech = _hbp_speech(near, tr.runs) if forced else None
+        # 3볼에서 1루 주자가 밀려 가는 장면이 점수판 갱신 도중 넓은 화면(in_play.t > tr.t,
+        # _in_progress_view)으로 잡혔고, 배트를 휘두르지 않았으며(not swung, not contact)
+        # 사구 단서가 없고 현재 투구 순간(pitch_t)을 덮는 이 타석 해설(tr.before.t 이후,
+        # tr.t 뒤 조각은 다음 타석 투구 전만)이 타구·안타 말 없이 볼넷을 명시했으면 볼넷이다
+        wide_walk = None
+        if (in_play is not None and in_play.t > tr.t and not same_pitch
+                and forced and b[0] and tr.before.balls == 3
+                and not swung and not _has(near, "contact") and not _lag_in_play(cues, tr)
+                and hbp_cue is None and hbp_speech is None):
+            pitch_t = max(
+                (p.t for p in cues if p.kind == PITCH_SEEN and tr.before.t < p.t <= in_play.t),
+                default=tr.before.t,
+            )
+            strict_pa = [
+                c for c in near if c.kind == "speech"
+                and tr.before.t <= c.t <= tr.t + CUE_AFTER
+                and c.t + piece > pitch_t
+                and not (c.t > tr.t and any(
+                    p.kind in (PITCH_SEEN, VIEW_START) and tr.t < p.t < c.t + piece
+                    for p in cues
+                ))
+            ]
+            cand_w = _walk_speech(strict_pa, tr.runs, tr.before.strikes)
+            if (cand_w is not None
+                    and not any(w in cand_w.text for w in NOT_WALK_CALL)
+                    and _hit_said(strict_pa) is None
+                    and not any(HIT_BODY.search(c.text) for c in strict_pa)
+                    and not any(w in c.text for c in strict_pa for w in NOT_WALK_PLAY)):
+                wide_walk = cand_w
+        played = None if (same_pitch or wide_walk is not None) else in_play
+        walk_speech = None if played or _lag_in_play(cues, tr) or not forced else (
+            wide_walk or _walk_speech(near, tr.runs, tr.before.strikes) or _has(near, "ball_four"))
+        batted = _has(near, "contact") or swung or played
         # 연속 4사구(볼넷 직후 다음 타자 사구)·이닝 요약('볼넷 2개, 몸에 맞는 공 1')에서
         # 서로 다른 조각에 이 타석 범위의 볼넷 말이 사구 말보다 먼저 나오고, 사구 말이 새 상태
         # 이후이거나 다음 타석 투구를 덮는 조각이면 3볼 볼넷이 우선한다 — 앞 타자 볼넷이 뒤 타자
@@ -787,8 +837,8 @@ def judge_transition(
         # (독립 리뷰: 먼저 타석 범위로 거른 뒤 매칭, 경고·가정 표현과 투구 내 실제 3볼 사구 보호)
         pa_near = [c for c in near if c.t >= tr.before.t - ASR_LEAD]
         walk_in_pa = None if played or _lag_in_play(cues, tr) or not forced else (
-            _walk_speech(pa_near, tr.runs, tr.before.strikes) or _has(near, "ball_four"))
-        piece = _piece_sec(cues)
+            wide_walk or _walk_speech(pa_near, tr.runs, tr.before.strikes)
+            or _has(near, "ball_four"))
         next_pa_hbp = hbp_speech is not None and (
             hbp_speech.t >= tr.t
             or any(c.kind in (PITCH_SEEN, VIEW_START)
@@ -983,6 +1033,21 @@ HIT_THROUGH = re.compile(
     r"|(?:(?:[좌우오5]중|중|[123유][,·\s]*[23유])[간강]|내야|내안|내열)[을를]?\s*"
     r"(?:(?:완벽하게|완전히)\s*)?갈라(?:놓[았습]|놨|냅|냈|집|졌|지[고며])"
 )
+# 내야·외야 사이를 빠져나가는 타구 및 외야수 앞에 떨어지는 안타 묘사 —
+# 범용 '[123]루' 대신 타구 통과 위치만 허용하고 실책·포구·파울 문맥을 문장 단위로 배제한다
+HIT_PASS_THROUGH = re.compile(
+    r"(?:센터|중견|좌익|우익|[좌우오5]중간|유격수?|내야|내안|내열"
+    r"|[123유][,·\s]*[23유]간|[123]루간|일리간|[123]루수?\s*(?:옆|사이))"
+    r"[^.!?]{0,10}빠져나(?:가|갑|갔)"
+)
+HIT_DROP_FRONT = re.compile(
+    r"(?:[좌우오]익수|[중준]견수)\s*앞에?\s*떨어(?:집|졌|지는)"
+)
+NOT_HIT_PASS = (
+    "글러브", "다리", "가랑이", "미트", "발 밑", "발밑", "발 사이", "발에 맞",
+    "송구", "견제", "위기", "파울", "실책", "에러", "악송구", "실수",
+)
+NOT_HIT_DROP = (*CATCH_WORDS, "캐치", "파울", "줄 알", "듯", "뻔")
 
 
 # 주자가 뛰었다는 말 — '도루' 낱말 없이 도루를 전한다(2025 플레이오프 3차전 4회초 '달리고. 던지지
@@ -999,20 +1064,50 @@ RUNNER_GO = re.compile(STEAL_RUN.pattern + r"|주자[가는]?\s*[뜁뜹]니다")
 # 낱말이라 _speech 호출에 바로 적지 않는다 — 규칙 카탈로그(scripts/build_rules_catalog.py)가
 # '알아듣는 말'로 센다
 NOT_STEAL_RUN = ("견제", "악송구", "실책", "뒤로 빠", "공이 빠")
+# same_count 더블스틸에서 '도루 조심/경계' 같은 예고·가정 멘트 제외
+NOT_STEAL_CALL = ("조심", "경계", "주의", "견제", "가능성", "시도할")
 # 무사·1사 득점 적시타 분기에서 안타가 아닌 득점 말을 거르는 낱말 — 규칙 카탈로그 오염 방지
 NOT_HIT_WORDS = ("폭투", "포일", "실책", "태그업", "번트", "스퀴즈", "악송구", "에러")
 # 3볼 사구에서 투구 전 볼넷 경고·가정 멘트를 볼넷 콜로 보지 않기 위한 제외 낱말(독립 리뷰)
 NOT_WALK_CALL = ("주면", "위기", "조심", "피해")
+# 3볼 주자 이동 넓은 화면 볼넷 보완 시 실제 타구/번트/내야 플레이 묘사가 섞인 조각 제외
+NOT_WALK_PLAY = (
+    "타구", "땅볼", "뜬공", "라인드라이브", "내야", "외야",
+    "번트", "쳤", "때렸", "송구", "세이프", "실책", "에러",
+)
 
 
 def _steal_said(cues: Sequence[Cue]) -> Optional[Cue]:
     return next((c for c in cues if c.kind == "speech" and STEAL_RUN.search(c.text)), None)
 
 
+def _sentence_bounds(text: str, pos: int) -> tuple[int, int]:
+    """`pos`가 속한 문장(마침표·느낌표·물음표 경계)의 `(lo, hi)` 인덱스."""
+    lo = max(text.rfind(sep, 0, pos) for sep in (".", "!", "?")) + 1
+    ends = [idx for sep in (".", "!", "?") for idx in (text.find(sep, pos),) if idx != -1]
+    hi = min(ends) if ends else len(text)
+    return lo, hi
+
+
 def _hit_said(cues: Sequence[Cue]) -> Optional[Cue]:
-    """해설이 안타라고 했나 — 안타 낱말 또는 '내야를 관통' 같은 안타 묘사."""
-    return _speech(cues, *HIT_WORDS) or next(
-        (c for c in cues if c.kind == "speech" and HIT_THROUGH.search(c.text)), None)
+    """해설이 안타라고 했나 — 안타 낱말 또는 관통·빠져나감·외야수 앞 떨어짐 묘사."""
+    found = _speech(cues, *HIT_WORDS)
+    if found is not None:
+        return found
+    for c in cues:
+        if c.kind != "speech":
+            continue
+        if HIT_THROUGH.search(c.text):
+            return c
+        for m_pass in HIT_PASS_THROUGH.finditer(c.text):
+            lo, hi = _sentence_bounds(c.text, m_pass.start())
+            if not any(w in c.text[lo:hi] for w in NOT_HIT_PASS):
+                return c
+        for m_drop in HIT_DROP_FRONT.finditer(c.text):
+            _, hi = _sentence_bounds(c.text, m_drop.start())
+            if not any(w in c.text[m_drop.end():hi] for w in NOT_HIT_DROP):
+                return c
+    return None
 # 점수판이 타구보다 늦게 바뀌는 시간 — 주자가 홈을 밟을 때까지 직전 상태가 남는다(2025 플레이오프
 # 2차전 3회초: 295.4초 적시타 뒤 298.5초 판독도 직전 상태)
 BOARD_LAG_SEC = 5.0
@@ -2316,8 +2411,17 @@ def _check_play(j: Judgment, v: Judgment, said: set[str]) -> Judgment:
     # 카운트 누락 시 영상만으로 4사구(walk/hbp)를 추정한 판정(inferred=True)은
     # 같은 4사구 해설 정제(walk↔hbp) 및 몸 맞음 충돌 보류(reach)를 허용한다(독립 리뷰)
     inferred_bb = bool(v.detail.get("inferred")) and v.code in ("walk", "hbp")
+    # same_count 보크 모양에서 슬라이딩만으로 낸 영상 더블스틸이 해설 '보크'와 만나면 보크 정제 허용
+    same_cnt_ds = bool(v.detail.get("same_count_double")) and v.code == "steal"
     if v.code in GENERIC_CODES or v.confidence < MIN_CONFIDENCE:
         if v.code == j.code:
+            j.detail["check"] = CHECK_VIDEO_ONLY
+        else:
+            j.detail.update(check=CHECK_REFINED, video_code=v.code)
+    elif same_cnt_ds and j.code != v.code and (
+            (j.code in ("balk", "wild_pitch", "passed_ball") and _agrees(j.code, said))
+            or (j.code == "balk" and j.confidence < MIN_CONFIDENCE and not said)):
+        if j.confidence < MIN_CONFIDENCE and not said:
             j.detail["check"] = CHECK_VIDEO_ONLY
         else:
             j.detail.update(check=CHECK_REFINED, video_code=v.code)

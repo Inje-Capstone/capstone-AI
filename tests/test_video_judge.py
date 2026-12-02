@@ -4057,3 +4057,136 @@ def test_pitch_count_leading_and_boundary_inning_spike_does_not_drop_real_sub():
     assert (p2_subs[0].detail["pitch_count_before"], p2_subs[0].detail["pitch_count_after"]) == (
         81, 3
     )
+
+
+def test_pr24_double_steal_hit_through_and_wide_walk():
+    """PR #24 일반화 3종 및 반례 가드."""
+    # 1. 더블스틸: 카운트를 먼저 바꾼 same_count 전이에서도 슬라이딩/도루 단서가 있으면 도루
+    ds_reads = twice(
+        R(793, inning=7, half="top", balls=0, strikes=1, outs=2, bases=(True, True, False)),
+        R(799, inning=7, half="top", balls=0, strikes=1, outs=2, bases=(False, True, True)),
+    )
+    (j,) = [j for j in judge(ds_reads, [Cue(796.1, "slide", "[관절] 슬라이딩")])
+            if j.transition is not None]
+    assert j.code == "steal" and j.detail.get("double") is True
+    # 반례: 보크 단서가 함께 있으면 judge_checked에서도 보크로 정상 통과(카드 보류 금지)
+    (jb,) = [j for j in judge_checked(ds_reads, [Cue(796.1, "slide", "[관절] 슬라이딩"),
+                                                 Cue(797.0, "speech", "투수 보크 선언")])
+             if j.transition is not None]
+    assert jb.code == "balk" and jb.detail.get("check") == "refined"
+    (jn,) = [j for j in judge(ds_reads, []) if j.transition is not None]
+    assert jn.code == "balk" and jn.confidence < 0.5
+    # 리뷰 P1-3 반례: 직전 플레이 slide·예고 '도루 조심'·비명시 폭투('뒤로 빠') 차단
+    (j_old,) = [j for j in judge(ds_reads, [Cue(788.0, "slide", "[관절] 슬라이딩")])
+                if j.transition is not None]
+    assert j_old.code != "steal"
+    (j_warn,) = [j for j in judge(ds_reads, [Cue(795.0, "speech", "1루 주자 도루 조심해야 합니다")])
+                 if j.transition is not None]
+    assert j_warn.code != "steal"
+    (j_wp,) = [j for j in judge_checked(
+        ds_reads, [Cue(796.1, "slide", "[관절] 슬라이딩"),
+                   Cue(797.0, "speech", "공이 뒤로 빠졌습니다 주자 진루")],
+    ) if j.transition is not None]
+    assert j_wp.code != "steal"
+    for code, word in (("wild_pitch", "투수 폭투입니다 주자 모두 진루"),
+                       ("passed_ball", "포수 포일입니다 주자 모두 진루")):
+        (jw_ds,) = [j for j in judge_checked(
+            ds_reads, [Cue(796.1, "slide", "[관절] 슬라이딩"), Cue(797.0, "speech", word)],
+        ) if j.transition is not None]
+        assert jw_ds.code == code and jw_ds.detail.get("check") == "refined"
+
+    # 2. HIT_PASS_THROUGH / HIT_DROP_FRONT 확장 및 리뷰 P0-1/P2-5 반례
+    r_reads = twice(
+        R(398, inning=4, half="top", outs=1, bases=(False, True, True), away=2, home=0),
+        R(414, inning=4, half="bot", balls=3, strikes=2, outs=0, away=4, home=0),
+    )
+    r_cues = [
+        Cue(403.8, "swing", "[관절] 스윙"), Cue(403.8, "pitch_seen", ""),
+        _view(404.4, "in_play"),
+        Cue(400.0, "speech", "센터 쪽으로 빠져나가는 타 3루 주자 이어서 2루 주자까지"),
+    ]
+    (jr,) = [j for j in judge(r_reads, r_cues) if j.transition is not None]
+    assert jr.code == "reach"
+    (jr2,) = [j for j in judge(r_reads, r_cues[:-1] + [
+        Cue(405.0, "speech", "선발 투수 상대로 센터 쪽으로 빠져나갑니다 2득점")])
+              if j.transition is not None]
+    assert jr2.code == "reach"
+    drop_cues = r_cues[:-1] + [Cue(405.0, "speech", "중견수 앞에 떨어집니다 2득점")]
+    (jd,) = [j for j in judge(r_reads, drop_cues) if j.transition is not None]
+    assert jd.code == "reach"
+    # P2-5 반례: 기존 HIT_THROUGH(갈라놨)는 앞 문장 '실책' 언급으로 회귀하지 않음
+    split_cues = r_cues[:-1] + [Cue(405.0, "speech", "우중간을 완전히 갈라놨습니다 2득점")]
+    (jgal,) = [j for j in judge(r_reads, split_cues) if j.transition is not None]
+    assert jgal.code == "reach"
+    # P0-1 반례: 위기 탈출·송구/견제/파울·글러브/미트/발 실수·외야 슬라이딩 캐치 차단
+    for bad_txt in (
+        "1사 1·3루 위기에서 빠져나가며 이닝 종료",
+        "1루 송구가 뒤로 빠져나가면서 3루 주자 홈인",
+        "3루 선상 파울로 빠져나가네요",
+        "유격수 글러브 밑으로 빠져나가면서 득점",
+        "우익수 앞에 떨어지는 공을 슬라이딩 캐치!",
+        "우익수 앞에 떨어지는 파울입니다",
+    ):
+        (je,) = [j for j in judge(r_reads, r_cues[:-1] + [Cue(405.0, "speech", bad_txt)])
+                 if j.transition is not None]
+        assert je.code == "out", bad_txt
+
+    # 3. 3볼 1루 주자 밀려남 + 진행 중 넓은 화면(in_play.t > tr.t) + 무스윙 + 명시적 볼넷 해설
+    w_reads = twice(
+        R(107, inning=1, half="top", balls=3, strikes=1, outs=2, bases=(True, False, False)),
+        R(112, inning=1, half="top", balls=0, strikes=0, outs=2, bases=(True, True, False)),
+    )
+    w_cues = [
+        Cue(109.0, "shot_start", ""), Cue(110.5, "pitch_seen", ""), _view(113.1, "in_play"),
+        Cue(110.0, "speech", "하이 패스트볼이 높게 오면서 볼렛을 내줍니다"),
+    ]
+    (jw,) = [j for j in judge_checked(w_reads, w_cues) if j.transition is not None]
+    assert jw.code == "walk" and jw.detail.get("check") == "refined"
+    # P1-4 반례: 볼넷 7초 뒤 다음 타석 shot_start가 있어도 진행 중 조각(c.t <= tr.t)은 유지
+    (jw_next,) = [j for j in judge_checked(w_reads, w_cues + [Cue(119.0, "shot_start", "")])
+                  if j.transition is not None]
+    assert jw_next.code == "walk"
+    # P0-2 반례: 3볼 실제 사구(hbp_speech 동반)는 wide_walk가 덮지 않고 hbp 유지
+    hbp_cues = [
+        Cue(109.0, "shot_start", ""), Cue(110.5, "pitch_seen", ""), _view(113.1, "in_play"),
+        Cue(108.0, "speech", "이 투수 오늘 볼넷이 벌써 3개째입니다"),
+        Cue(113.0, "speech", "아, 몸에 맞는 공입니다"),
+    ]
+    (jhbp,) = [j for j in judge_checked(w_reads, hbp_cues) if j.transition is not None]
+    assert jhbp.code == "hbp"
+    # P1-4 반례: 번트/내야안타(볼넷 통계 언급 + 기습 번트) 및 pitch_seen 전에 끝난 조각 차단
+    bunt_cues = [
+        Cue(109.0, "shot_start", ""), Cue(110.5, "pitch_seen", ""), _view(113.1, "in_play"),
+        Cue(108.0, "speech", "오늘 볼넷이 3개째인데요"),
+        Cue(112.5, "speech", "기습 번트! 투수가 잡아서 1루에 세이프"),
+    ]
+    (jbunt,) = [j for j in judge_checked(w_reads, bunt_cues) if j.transition is not None]
+    assert jbunt.code == "reach"
+    early_reads = twice(
+        R(95, inning=1, half="top", balls=3, strikes=1, outs=2, bases=(True, False, False)),
+        R(112, inning=1, half="top", balls=0, strikes=0, outs=2, bases=(True, True, False)),
+    )
+    early_cues = [
+        Cue(109.0, "shot_start", ""), Cue(110.5, "pitch_seen", ""), _view(113.1, "in_play"),
+        Cue(100.0, "speech", "앞 타자 볼넷에 이어 지금도 3볼입니다"),
+        Cue(111.0, "speech", "쳤습니다! 1루로 갑니다"),
+    ]
+    (jearly,) = [j for j in judge_checked(early_reads, early_cues) if j.transition is not None]
+    assert jearly.code == "reach"
+    # 반례 A: 실제 타구(in_play.t <= tr.t)이거나 스윙 단서가 있으면 reach 유지
+    hit_cues = [
+        Cue(109.0, "pitch_seen", ""), _view(110.5, "in_play"),
+        Cue(110.0, "speech", "볼넷을 내줍니다"),
+    ]
+    (jh,) = [j for j in judge(w_reads, hit_cues) if j.transition is not None]
+    assert jh.code == "reach"
+    swung_cues = w_cues + [Cue(110.5, "swing", "[관절] 타자가 배트를 휘두름")]
+    (js,) = [j for j in judge(w_reads, swung_cues) if j.transition is not None]
+    assert js.code == "reach"
+    # 반례 B: 앞 타석 볼넷 조각(c.t < tr.before.t)이나 경고/안타 말 포함 시 reach 유지
+    prev_cues = w_cues[:-1] + [Cue(100.0, "speech", "앞 타자 볼넷으로 출루")]
+    (jp,) = [j for j in judge(w_reads, prev_cues) if j.transition is not None]
+    assert jp.code == "reach"
+    warn_cues = w_cues[:-1] + [Cue(110.0, "speech", "볼넷 위기였는데 안타를 칩니다")]
+    (jnw,) = [j for j in judge(w_reads, warn_cues) if j.transition is not None]
+    assert jnw.code == "reach"
