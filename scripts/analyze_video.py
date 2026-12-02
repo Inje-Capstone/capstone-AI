@@ -403,8 +403,9 @@ def main() -> int:
         swings = SwingExtractor().extract(args.video, *span)
         from contact_check import views_after  # 투구 뒤 화면: 공이 맞아 나갔나
 
+        untils = [swings[i + 1]["t0"] if i + 1 < len(swings) else None for i in range(len(swings))]
         for s, view in zip(swings, views_after(args.video, pose_args, [s["t1"] for s in swings],
-                                               *span)):
+                                               *span, untils=untils)):
             s["view"] = view
         snap["pose"]["swings"] = swings
         save(out_path, snap)

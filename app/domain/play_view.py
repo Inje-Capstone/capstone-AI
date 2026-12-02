@@ -22,8 +22,12 @@ from app.domain.contact import MIN_SCORE, PeopleFrame
 
 AFTER = (0.3, 3.5)  # 투구 화면이 끝난 뒤 볼 구간(초)
 WIDE_TALL = 0.15  # 가장 큰 사람 키가 이보다 작으면 넓은 경기장 화면
-CLOSE_TALL = 0.6  # 이보다 크면 선수 클로즈업
+CLOSE_TALL = 0.35  # 이보다 크면 선수 클로즈업·풀샷 (상반신 관절 기준 0.35~1.1, 투구 화면은 ~0.25)
 WIDE_SEC = 0.8  # 넓은 화면이 이만큼(초) 이어지면 공이 맞아 나갔다
+EARLY_CLOSE_SEC = 1.8  # 초반 이 구간이 넓은 화면 없이 클로즈업이면 끝자락 소수 넓은 화면은 무시
+EARLY_MIN_SEC = 0.4  # 초반 클로즈업으로 인정할 최소 시간(초) — 단발 1프레임 스파이크 차단
+EMPTY_NO_PLAY_SEC = 2.0  # 경기장 화면 0장일 때 안 맞음으로 보려면 필요한 최소 관측 길이(초)
+_EPS = 1e-9
 MIN_JOINTS = 6
 IN_PLAY, NO_PLAY = "in_play", "no_play"
 VIEW_UNKNOWN = "view_unknown"  # 투구는 있었는데 화면으로 못 가름 — 앞 공의 화면을 대신 쓰지 않게
@@ -42,19 +46,42 @@ def tallest(frame: PeopleFrame) -> Optional[float]:
     return best
 
 
-def play_view(frames: Sequence[PeopleFrame], t: float, fps: float = 10.0) -> Optional[str]:
+def play_view(
+    frames: Sequence[PeopleFrame],
+    t: float,
+    fps: float = 10.0,
+    until: Optional[float] = None,
+) -> Optional[str]:
     """투구 화면이 끝난 시각 `t` 뒤 — IN_PLAY · NO_PLAY · 모름(None).
 
     경기장이 아닌 화면(관중·그래픽·실내 클로즈업)은 관절 분석이 건너뛰어 프레임이 없다.
-    구간 전체가 그랬고 분석이 구간 뒤까지 이어졌으면(영상·조각 끝이 아니면) 안 맞은 것으로 본다.
+    관측 구간이 충분하고 구간 전체가 그랬으며 분석이 구간 뒤까지 이어졌으면 안 맞은 것으로 본다.
+    `until`은 다음 투구 화면 시작 시각 — 하이라이트 빠른 컷 편집에서 다음 타석 화면 침범을 막는다.
     """
-    inside = [f for f in frames if t + AFTER[0] <= f.t <= t + AFTER[1]]
-    if not inside and any(f.t > t + AFTER[1] for f in frames):
-        return NO_PLAY
-    seen = [m for f in inside for m in [tallest(f)] if m is not None]
-    wide = sum(1 for m in seen if m < WIDE_TALL)
-    if wide >= WIDE_SEC * fps:
+    if fps <= 0:
+        return None
+    lo = t + AFTER[0]
+    hi = t + AFTER[1]
+    if until is not None:
+        hi = min(hi, until)
+    # 관측 가능 길이가 WIDE_SEC 미만이면 IN_PLAY가 성립할 수 없어 성급히 단정하지 않는다
+    if hi <= lo or hi - lo + _EPS < WIDE_SEC:
+        return None
+    inside = [f for f in frames if lo <= f.t <= hi]
+    if not inside:
+        if hi - lo + _EPS >= EMPTY_NO_PLAY_SEC and any(f.t > hi for f in frames):
+            return NO_PLAY
+        return None
+    seen = [(f.t - t, m) for f in inside for m in [tallest(f)] if m is not None]
+    vals = [m for _, m in seen]
+    wide = sum(1 for m in vals if m < WIDE_TALL)
+    if wide > 0 and wide >= WIDE_SEC * fps:
         return IN_PLAY
-    if seen and wide == 0 and max(seen) >= CLOSE_TALL:
+    if vals and wide == 0 and max(vals) >= CLOSE_TALL:
+        return NO_PLAY
+    # 넓은 화면이 IN_PLAY 미만이고 초반이 넓은 화면 없이 충분한 클로즈업이면 끝자락 전환은 무시
+    early = [m for dt, m in seen if dt < EARLY_CLOSE_SEC]
+    early_close = sum(1 for m in early if m >= CLOSE_TALL)
+    if early and all(m >= WIDE_TALL for m in early) and early_close >= EARLY_MIN_SEC * fps:
         return NO_PLAY
     return None

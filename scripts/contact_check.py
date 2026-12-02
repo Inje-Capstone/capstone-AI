@@ -155,22 +155,51 @@ def summarize_long(video: Path, args: argparse.Namespace, start: float, end: flo
 
 
 def views_after(video: Path, args: argparse.Namespace, times: Sequence[float], start: float,
-                end: float, window: float = WINDOW) -> list[Optional[str]]:
-    """투구 화면이 끝난 시각마다 공이 맞아 나갔나(play_view) — summarize_long과 같은 창 캐시."""
-    from app.domain.play_view import play_view
+                end: float, window: float = WINDOW,
+                untils: Optional[Sequence[Optional[float]]] = None) -> list[Optional[str]]:
+    """투구 화면이 끝난 시각마다 공이 맞아 나갔나(play_view) — summarize_long과 같은 창 캐시.
 
-    found: dict[float, Optional[str]] = {}
+    `untils`가 주어지면 각 투구 뒤 관측 상한(다음 투구 화면 시작 시각)으로 넘긴다.
+    """
+    from app.domain.play_view import AFTER, play_view
+
+    if untils is not None and len(untils) != len(times):
+        raise ValueError(f"untils 길이({len(untils)})가 times 길이({len(times)})와 다르다")
+    bounds = list(untils) if untils is not None else [None] * len(times)
+    out: list[Optional[str]] = [None] * len(times)
+    cached: Optional[tuple[float, list]] = None  # 직전 창에서 미리 읽은 다음 창 재사용
     t = start
     while t < end:
         stop = min(t + window, end)
-        mine = [x for x in times if t <= x < stop]
+        mine = [(i, x, u) for i, (x, u) in enumerate(zip(times, bounds)) if t <= x < stop]
         if mine:
-            frames, _height = load_frames(video, args, t, stop)
+            if cached is not None and cached[0] == t:
+                frames = cached[1]
+                cached = None
+            else:
+                frames, _height = load_frames(video, args, t, stop)
+            # 창 끝(stop)을 넘는 투구 관측 구간이 있으면 다음 창 프레임도 이어 붙여 경계 오판 방지
+            need_next = stop < end and any(
+                (min(x + AFTER[1], u) if u is not None else x + AFTER[1]) > stop
+                for _, x, u in mine
+            )
+            view_frames = frames
+            if need_next:
+                next_stop = min(stop + window, end)
+                next_frames, _ = load_frames(video, args, stop, next_stop)
+                cached = (stop, next_frames)
+                tail_end = stop + AFTER[1] + 1.0
+                # any(f.t > hi) 판정이 끊기지 않도록 tail_end 이후 첫 프레임 1장까지 포함
+                extra = [f for f in next_frames if f.t <= tail_end]
+                after_tail = next((f for f in next_frames if f.t > tail_end), None)
+                if after_tail is not None:
+                    extra.append(after_tail)
+                view_frames = list(frames) + extra
             fps = getattr(args, "fps", FPS)
-            for x in mine:
-                found[x] = play_view(frames, x, fps)
+            for i, x, u in mine:
+                out[i] = play_view(view_frames, x, fps, until=u)
         t += window
-    return [found.get(x) for x in times]
+    return out
 
 
 def save_shot(video: Path, t: float, boxes: dict[int, Body], dest: Path, label: str) -> None:
