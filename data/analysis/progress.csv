@@ -21,3 +21,4 @@ date,pr,branch,full_ok,total,full_pct,fp,no_asr_ok,no_asr_pct,no_pose_ok,no_pose
 2026-12-02,#22,fix/strikeout-dp-sacfly-generalization,1143,1199,95.33,12,1060,88.41,975,81.32,891,74.31,821,삼진('섭진'·0S 3아웃 K_MARK)·희생플라이(_lag_in_play)·병살(1루주자 2차아웃) 일반화 규칙 보강(v7 회귀 0·no_pose +1·사후 HO2 46/50 92.00%)
 2026-12-02,#23,feat/pitch-crop-tving-and-regular,1143,1199,95.33,12,1060,88.41,975,81.32,891,74.31,823,TVING·MBC 스포츠+·2024 SBS·KBO 정규시즌 4종 pitch_crop 확장(7개 중계사 지원)·시작 이닝 오독 방어·5대 중계 v3 투수 교체 실측 해설 8→23건(2.88배, 오탐 0)
 2026-12-02,#24,fix/double-steal-walk-reach-generalization,1145,1199,95.50,12,1061,88.49,975,81.32,891,74.31,824,더블스틸 same_count·안타 묘사(HIT_PASS_THROUGH/HIT_DROP_FRONT)·3볼 주자 이동 넓은 화면 볼넷 일반화(v7 full +2·no_asr +1·회귀 0, 결합 95.50%)
+2026-12-03,#25,feat/play-view-pitch-hold-physics,1147,1199,95.66,12,1066,88.91,975,81.32,891,74.31,826,과적합 감사(어휘 추가 동결) 및 투구 화면 유지 시간 물리 신호(resolve_pitch_view) 도입(40경기 전수 회귀 0·v7 full +2·no_asr +5·결합 95.66%/영상만 88.91%)
