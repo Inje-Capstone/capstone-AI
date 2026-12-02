@@ -9,6 +9,27 @@
 
 ---
 
+## 2026-12-02 (열둘째)
+
+**실시간 `live_video.py` 운영 결함 4종 수정(PR #21) 및 삼진·병살·희생플라이 일반화 규칙 보강(PR #22)** (`fix/live-video-resilience`, `fix/strikeout-dp-sacfly-generalization`).
+
+- **실시간 파이프라인 견고화 및 실제 카드 발행 SSE E2E 실측 (PR #21, `87d3fcb`)**:
+  - `scorebug_reader.py`에 전용 `FrameReadError(VideoAnalyzerError)`를 분리해 짧은 꼬리 조각 EOF만 `0.0s` 1회 폴백(VLM 503 등 API 오류 중복 호출 차단), `http.py` Python 3.9 `OSError`/`socket.timeout` 포착 보강.
+  - `ScorebugSegments._speech()` 무오디오·Whisper 오류·비정규 파일명 예외 격리(`timeout=30`, `"error"` 경고 로깅), `run()` 일시 `5xx`/`URLError`/`HTTPException`/`JSONDecodeError` 격리 및 치명 `4xx`(408/429 제외) 시 `pool.shutdown(wait=True, cancel_futures=True)`로 대기 작업 즉시 취소, `main()` `finally:` `producer.wait(timeout=5)` 및 `poller.poll_once()` 격리.
+  - `--scorebug-layout` 시 기본 `--height 1080` + `-crf 24` 적용.
+  - **실영상 121초(1초 꼬리 조각 포함) 실제 상황 카드 발행 SSE E2E 실측** (`cGsVyoF3bic` 840~961초, 1080p `crf=24`, `v3`+ASR+SSE):
+    - 청크 **25/25 성공 (100%, 실패 0)** — 마지막 1초 꼬리 조각 `seg_00024.mp4`가 `0.0s` 폴백으로 `9top 3:5 O=2 pc=17` 정상 판독.
+    - 분석 지연 중앙값 **2.15초** (추정 총 E2E 중앙값 **7.15초**, `/ingest` 평균 **5.3ms**), SSE 26건 중 실제 상황 카드 **`['homerun@87s', 'homerun_cheer@87s']` 중복 0건 발행**.
+  - 적대적 독립 리뷰 P0 1건·P1 3건·P2 3건 전부 반영, 테스트 **820개**, ruff clean.
+- **삼진·병살·희생플라이 구조적 일반화 보강 (PR #22)**:
+  - `_ASR_WORDS["삼진"]`에 전수 40경기 실측 4경기 5건 오탐 0인 `"섭진"` 추가 (`_HOMONYMS`로 `-섭` 선수명 무공백 결합 `"섭진루/입/출"` 방지).
+  - `_mark_strikeouts` `basis.strikes == 0` 3아웃(바로 다음 반 이닝 교체) `K_MARK` 폴백: 오래되지 않은 `basis`(`<= K_MARK_JUMP_SEC`)·`K_MARK`와 시간 인접한 `NO_PLAY`·이후 무투구일 때 카운트 누락 3아웃 삼진 복원.
+  - `judge_transition`·`_merge_split` 희생플라이 지연 판독 정합: `view is None`일 때 기존 `_lag_in_play`를 재사용하고, 지연 타구와 직전 상태를 함께 덮는 고정 `ASR_LEAD`(10초) 조각만 허용 + `"태그업하지 못"`/다음 타석 적시타 개입 차단.
+  - `_merge_split` `dp_runner_out`: 1루 주자가 1차 아웃에 남아 있다가 투구·도루·견제 없이 2차 아웃과 함께 주자가 줄어든 경우 다음 타자 카운트가 먼저 올라왔어도 병살 합병(`prev IN_PLAY` 또는 `dp_said`, 무관절 시 `dp_said` 필수).
+  - **검증**: v7 27세트(1,199칸) 4종 어블레이션 **회귀 0**(`no_pose +1`: `974 → 975` 결합 기준, 저장 v7 `968 → 969`), 사후 확인 2차 홀드아웃 `43/50 → 46/50 (92.00%, 놓침 0, 헛판정 0)` (무수정 1회 블라인드 성적 `43/50 86.00%` 및 4편 합 `161/189 85.19%`는 별도 보존). 적대적 독립 리뷰 P0 2건·P1 3건·P2 3건 전부 반영, 테스트 **821개**, ruff clean.
+
+---
+
 ## 2026-12-02 (열한째)
 
 **2차 완전 블라인드 홀드아웃(`hj8mmCibbeg`, 50칸) 단 1회 무수정 채점(86.00%) 및 실시간 5초 청크 120초(v3+ASR+SSE) End-to-End 실측** (`docs/holdout-r2-and-live-bench`).
