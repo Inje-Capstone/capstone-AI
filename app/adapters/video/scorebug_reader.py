@@ -269,6 +269,190 @@ def restamp_to_states(readings: Sequence[dict[str, Any]], states: Sequence[Optio
     return moved
 
 
+COUNT_INTERP_OFFSET = 0.5  # 볼카운트 전용 변화(다음 공 before)는 1fps 프레임 중심 시각
+INTERP_MIN_GAP = 2.0  # 인접 VLM 판독 간격이 이 이상일 때만 중간 로컬 화소 보간
+
+
+def _norm_bases(raw: Any) -> Optional[tuple[int, ...]]:
+    """베이스 목록을 중복 제거·정렬된 1..3 튜플로 정규화한다. 비정상 원소면 None."""
+    if not isinstance(raw, (list, tuple, set, frozenset)):
+        return None
+    out: set[int] = set()
+    for b in raw:
+        if isinstance(b, bool) or not isinstance(b, int) or b not in (1, 2, 3):
+            return None
+        out.add(b)
+    return tuple(sorted(out))
+
+
+def _state_parts(
+    state: tuple,
+) -> Optional[tuple[tuple[int, ...], int, Optional[tuple[int, int]], Optional[str]]]:
+    """pixel_states 원소(3-튜플 또는 half 포함 4-튜플)를 정규화한다."""
+    if not isinstance(state, (list, tuple)) or len(state) < 3:
+        return None
+    bases = _norm_bases(state[0])
+    outs = state[1]
+    if bases is None or isinstance(outs, bool) or not isinstance(outs, int) or not 0 <= outs <= 2:
+        return None
+    raw_cnt = state[2]
+    cnt: Optional[tuple[int, int]] = None
+    if raw_cnt is not None:
+        if not isinstance(raw_cnt, (list, tuple)) or len(raw_cnt) != 2:
+            return None
+        b, s = raw_cnt[0], raw_cnt[1]
+        if (
+            isinstance(b, bool)
+            or isinstance(s, bool)
+            or not isinstance(b, int)
+            or not isinstance(s, int)
+            or not (0 <= b <= 3 and 0 <= s <= 2)
+        ):
+            return None
+        cnt = (b, s)
+    half = str(state[3]) if len(state) >= 4 and state[3] else None
+    return bases, outs, cnt, half
+
+
+def synthesize_pixel_readings(
+    readings: Sequence[dict[str, Any]],
+    states: Sequence[Optional[tuple]],
+    start: float,
+    min_len: int = STATE_MIN_SEC,
+) -> list[dict[str, Any]]:
+    """인접 VLM 판독 사이 (inning, half, away, home)이 같을 때 로컬 화소 상태 변화를 보간한다.
+
+    VLM 추가 호출(API 0회) 없이 1fps 화소 상태(`pixel_states`)에서 `min_len`초 이상 안정적으로
+    관측된 중간 볼카운트·주자·아웃 상태를 채워 8초 공백·`max_reads` 소진·503 실패로 빠진
+    중간 상태를 복원한다. 이닝·초/말·점수는 야구 규칙상 단조 증가이므로 양 끝 VLM 판독이 같으면
+    사이 구간 값도 동일함이 보장된다. 아웃·주자수+아웃·카운트 단조성과 `read_t` 이후 경계를
+    검증하고, 볼카운트 전용 변화는 +0.5초, 주자·아웃 변화는 `restamp_to_states`와 같은 +1.0초로
+    찍는다.
+    """
+    if min_len < 1:
+        raise ValueError(f"min_len은 1 이상이어야 한다: {min_len}")
+    if not readings or not states:
+        return list(readings)
+    ordered = sorted(readings, key=lambda r: r["t"])
+    clean = [r for r in ordered if not r.get("mark")]
+    if len(clean) < 2:
+        return ordered
+
+    # 연속 안정 화소 상태 구간 [(r0, r1, bases, outs, cnt, half), ...] — half까지 일치해야 병합
+    runs: list[tuple[int, int, tuple[int, ...], int, Optional[tuple[int, int]], Optional[str]]] = []
+    i, n = 0, len(states)
+    while i < n:
+        raw = states[i]
+        parsed = _state_parts(raw) if raw is not None else None
+        if parsed is None:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and states[j + 1] is not None:
+            p2 = _state_parts(states[j + 1])  # type: ignore[arg-type]
+            if p2 != parsed:
+                break
+            j += 1
+        if j - i + 1 >= min_len:
+            runs.append((i, j, parsed[0], parsed[1], parsed[2], parsed[3]))
+        i = j + 1
+    if not runs:
+        return ordered
+
+    added: list[dict[str, Any]] = []
+    for prev, nxt in zip(clean, clean[1:]):
+        if (prev["inning"], prev["half"], prev["away"], prev["home"]) != (
+            nxt["inning"], nxt["half"], nxt["away"], nxt["home"]
+        ):
+            continue
+        p_t, n_t = float(prev["t"]), float(nxt["t"])
+        if n_t - p_t < INTERP_MIN_GAP:
+            continue
+        prev_bases = _norm_bases(prev.get("bases"))
+        nxt_bases = _norm_bases(nxt.get("bases"))
+        prev_outs, nxt_outs = prev.get("outs"), nxt.get("outs")
+        if (
+            prev_bases is None
+            or nxt_bases is None
+            or isinstance(prev_outs, bool)
+            or isinstance(nxt_outs, bool)
+            or not isinstance(prev_outs, int)
+            or not isinstance(nxt_outs, int)
+            or not (0 <= prev_outs <= 2 and 0 <= nxt_outs <= 2)
+        ):
+            continue
+        prev_bo = (prev_bases, prev_outs)
+        nxt_bo = (nxt_bases, nxt_outs)
+        prev_read_t = float(prev["read_t"]) if prev.get("read_t") is not None else p_t
+        nxt_read_t = float(nxt["read_t"]) if nxt.get("read_t") is not None else n_t
+        nxt_b, nxt_s = int(nxt["balls"]), int(nxt["strikes"])
+        nxt_full = (nxt_bases, nxt_outs, nxt_b, nxt_s)
+        nxt_mass = len(nxt_bases) + nxt_outs
+
+        # 구간 내 직전 발행 상태를 추적해 다중 run 간 단조성·시각 순서를 보장한다
+        cur_bases, cur_outs = prev_bases, prev_outs
+        cur_b, cur_s = int(prev["balls"]), int(prev["strikes"])
+        last_t = p_t
+        for r0, r1, bases, outs, cnt, half in runs:
+            if half and half != prev["half"]:
+                continue
+            # 아웃 단조성 및 동일 점수(득점 0) 구간 주자+아웃 누적 비감소 검증
+            if not (cur_outs <= outs <= nxt_outs):
+                continue
+            mass = len(bases) + outs
+            if not (len(cur_bases) + cur_outs <= mass <= nxt_mass):
+                continue
+            is_count_only = (bases, outs) == (cur_bases, cur_outs)
+            offset = COUNT_INTERP_OFFSET if is_count_only else RESTAMP_SEEN_SEC
+            t_syn = round(start + r0 + offset, 2)
+            t_end = round(start + r1 + offset, 2)
+            # restamp로 앞당겨진 prev의 read_t보다 앞선 과거 카운트는 뒤로 역전 삽입하지 않는다
+            if is_count_only and (bases, outs) == prev_bo and t_syn < prev_read_t - 0.5:
+                continue
+            if t_end <= last_t or t_syn >= n_t or t_syn < p_t - 1.0:
+                continue
+            t_use = max(round(last_t + 0.5, 2), t_syn)
+            if not (last_t < t_use < n_t - 0.1):
+                continue
+            if cnt is not None:
+                b, st_c = cnt
+                cur_full = (bases, outs, b, st_c)
+                if cur_full == (cur_bases, cur_outs, cur_b, cur_s) or cur_full == nxt_full:
+                    continue
+                # 같은 (bases, outs) 내 카운트 역행 차단
+                if is_count_only and (b < cur_b or st_c < cur_s):
+                    continue
+                if (
+                    (bases, outs) == nxt_bo
+                    and nxt_read_t - n_t <= INTERP_MIN_GAP
+                    and (b > nxt_b or st_c > nxt_s)
+                ):
+                    continue
+            else:
+                if (bases, outs) == (cur_bases, cur_outs) or (bases, outs) == nxt_bo:
+                    continue
+                # 동일 점수 구간: 아웃·주자 수 증가는 새 타석(0-0), 그 외(도루 등)는 카운트 유지
+                new_pa = (outs > cur_outs) or (len(bases) > len(cur_bases))
+                b, st_c = (0, 0) if new_pa else (cur_b, cur_s)
+            cur_bases, cur_outs, cur_b, cur_s = bases, outs, b, st_c
+            last_t = t_use
+            added.append({
+                "t": t_use,
+                "inning": prev["inning"],
+                "half": prev["half"],
+                "balls": b,
+                "strikes": st_c,
+                "outs": outs,
+                "bases": list(bases),
+                "away": prev["away"],
+                "home": prev["home"],
+                "pixel_interp": True,
+            })
+    if not added:
+        return ordered
+    return sorted(ordered + added, key=lambda r: r["t"])
+
+
 def plan_reads(thumbs: Sequence[bytes], ref: int, max_reads: int = 10) -> list[tuple[int, int]]:
     """점수판이 보일 법한 순간들 → [(시작 프레임, 읽을 프레임)].
 
@@ -690,6 +874,8 @@ class ScorebugReader:
                 # 판독 시각을 그 주자·아웃이 처음 보인 초로(restamp_to_states)
                 restamp_to_states(readings, states, start)
                 readings.sort(key=lambda r: r["t"])
+                # VLM 호출 0회: 인접 동일 이닝·점수 사이의 빠진 로컬 화소 상태 보간
+                readings = synthesize_pixel_readings(readings, states, start)
         except (subprocess.CalledProcessError, VideoAnalyzerError) as exc:
             raise VideoAnalyzerError(f"점수판 판독 실패: {exc}") from exc
         return {
