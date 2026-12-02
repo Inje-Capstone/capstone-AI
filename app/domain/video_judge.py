@@ -204,22 +204,22 @@ SWING_K_SPELLINGS = ("스윙 선진", "스프링 섬지", "스프링 선든",
 # 받아쓰기(Whisper)가 숫자로 적는 말 — '삼진'을 '3진'으로(2026-11-07 하이라이트 실측: "4타자 연속
 # 3진"). '3진루' 같은 말은 해설에 없다. '스윙 섬진', '고의사고를 해 주는 거죠'(준플레이오프 2차전)
 _ASR_WORDS = {"삼진": ("3진", "섬진", *STRIKEOUT_CALLS, *SWING_K_SPELLINGS),
-              "고의사구": ("고의사고",), "태그업": ("탭업",),
+              "고의사구": ("고의사고",), "태그업": ("탭업", "택업"),
               # '낫아웃'을 '랏아웃'·'넛 아웃'으로(2025 PO 4차전 노시환, 2025 PO 1차전 7회초)
               "낫아웃": ("랏아웃", "넛 아웃", "넛아웃"),
-              # 받아쓰기가 '몸에 맞는 공'을 '못 맞는 공'으로, '선제 투런'을 '선자 투럼'으로 적었다
-              # (와일드카드 1차전 7회초 사구, 1회말 오스틴 홈런)
-              # '몸을 맞는 공'(2025 플레이오프 2차전 5회초 강민호 사구)
-              "몸에 맞": ("못 맞는 공", "몸을 맞는 공"), "투런": ("투럼",),
+              # '몸에 맞는 공/볼' → '못 맞는 공/볼'(WC1·KS3·4 40건), '몸을 맞는 공'(PO2)
+              "몸에 맞": ("못 맞는 공", "못 맞는 볼", "몸을 맞는 공", "몸 맞는 볼"),
+              "투런": ("투럼",),
               # '기습 도루'를 '기습 토루'로(2025 와일드카드 2차전 8회말 3루 도루)
               "도루": ("토루",),
               # '볼넷 출루'를 '본래 출루'로(2025 한국시리즈 1차전 1회말 홍창기 — 3-2 파울과 볼넷이
               # 한 투구 화면으로 이어져 관절이 '휘두름'을 봤다), '리즈 역시 볼넷'을 '리즈 역은
               # 본래.'로(조정용 경기). 문장 끝·'출루' 앞만 — '본래'는 보통 말이다
               "볼넷": ("본래 출루", "본래.",
-                       # '볼렛'·'골렛'·'골넷'·'골레시'·'콜렉시'·'스트레이트 몰래'
-                       # (27세트 받아쓰기 전수 실측 — 모두 볼넷에만 출현)
-                       "볼렛", "골렛", "골넷", "골레시", "콜렉시", "스트레이트 몰래"),
+                       # '볼렛'·'볼렌'·'골렛'·'골넷'·'골레시'·'콜렉시'·'스트레이트 몰래'
+                       # (전수 받아쓰기 실측 — 모두 볼넷에만 출현)
+                       "볼렛", "볼렌", "골렛", "골넷", "골레시", "콜렉시",
+                       "스트레이트 몰래"),
               # '담장 넘어갑니다'를 '당장'·'탐작'·'탑자'·'탐정'으로(받아쓰기 전체 2026-11-25: 11번
               # 모두 홈런 — 2025 플레이오프 3차전 5회초 노시환 재역전 투런 '탑자 넘어갑니다. 최역전
               # 수렴'이 '출루'였다). '담장 쪽(으로) 넘어갑니다'도 같은 말. '넘어가·넘습' 꼴만 —
@@ -230,6 +230,44 @@ _ASR_WORDS = {"삼진": ("3진", "섬진", *STRIKEOUT_CALLS, *SWING_K_SPELLINGS)
                               for end in ("넘어가", "넘어갑", "넘어갔", "넘습")),
               # '한꺼번에 아웃카운트 2개'를 '한꺼번에 아웃파트 2개'로(2025 한국시리즈 3차전 병살)
               "한꺼번에 아웃카운트 2": ("한꺼번에 아웃파트 2", "한꺼번에 아웃 파트 2")}
+
+
+# 스트레이트 볼넷('볼 4개 연거푸', 받아쓰기 '골 4개') — 0스트라이크 타석에서만 유효
+STRAIGHT_WALK_WORDS = ("볼 4개", "골 4개")
+# 투수 제구 난조 요약('볼넷과 몸에 맞는 공/못 맞는 볼'·'볼넷 2개, 몸에 맞는 공') 제외
+HBP_SUMMARY_RE = re.compile(
+    r"(?:볼넷|볼렛|볼렌)(?:과|,?\s*그리고|,|\s*\d+개,?\s*)\s*"
+    r"(?:몸에\s*맞|몸을\s*맞는|몸\s*맞는|못\s*맞는|사구|데드볼)"
+)
+# 무득점 전이(runs=0)에서 다음 타석 '밀어내기 사구/몸 맞는 볼' 구문만 제거(앞 사구 보존)
+HBP_FORCED_RUN_RE = re.compile(
+    r"밀어내기\s*(?:몸에\s*맞|몸을\s*맞는|몸\s*맞는|못\s*맞는|사구|데드볼)"
+)
+WALK_WORDS_NO_RUN = tuple(w for w in WALK_WORDS if w != "밀어내기")
+
+
+def _hbp_speech(cues: Sequence[Cue], runs: int) -> Optional[Cue]:
+    """사구 해설 — 누적 요약('볼넷과 못 맞는 볼')과 무득점 전이의 '밀어내기 사구' 구문 제외."""
+    for c in cues:
+        if c.kind != "speech":
+            continue
+        txt = HBP_SUMMARY_RE.sub("", c.text)
+        if runs == 0:
+            txt = HBP_FORCED_RUN_RE.sub("", txt)
+        if _speech([Cue(c.t, c.kind, txt)], *HBP_WORDS) is not None:
+            return c
+    return None
+
+
+def _walk_speech(cues: Sequence[Cue], runs: int, strikes: Optional[int]) -> Optional[Cue]:
+    """볼넷 해설 — 무득점 전이 '밀어내기' 배제, 스트레이트 볼넷('골 4개')은 0스트라이크만."""
+    words = WALK_WORDS if runs > 0 else WALK_WORDS_NO_RUN
+    hit = _speech(cues, *words)
+    if hit is not None:
+        return hit
+    if strikes is None or strikes == 0:
+        return _speech(cues, *STRAIGHT_WALK_WORDS)
+    return None
 
 
 # 같은 글자의 다른 말 — '사구(死球)'는 몸에 맞는 공인데 '고의사구(四球)'는 고의4구다.
@@ -727,19 +765,19 @@ def judge_transition(
                                   for c in cues))
         played = None if same_pitch else in_play
         walk_speech = None if played or _lag_in_play(cues, tr) or not forced else (
-            _speech(near, *WALK_WORDS) or _has(near, "ball_four"))
+            _walk_speech(near, tr.runs, tr.before.strikes) or _has(near, "ball_four"))
         swung = _swung_last_pitch(near, tr.t, tr.before.t)
         batted = _has(near, "contact") or swung or played
         hbp_cue = _has(near, "hit_by_pitch") if forced else None
-        hbp_speech = _speech(near, *HBP_WORDS) if forced else None
+        hbp_speech = _hbp_speech(near, tr.runs) if forced else None
         # 연속 4사구(볼넷 직후 다음 타자 사구)·이닝 요약('볼넷 2개, 몸에 맞는 공 1')에서
         # 서로 다른 조각에 이 타석 범위의 볼넷 말이 사구 말보다 먼저 나오고, 사구 말이 새 상태
         # 이후이거나 다음 타석 투구를 덮는 조각이면 3볼 볼넷이 우선한다 — 앞 타자 볼넷이 뒤 타자
         # 사구 말을 소비해 연쇄 오판되는 것도 막는다. 동일 조각·투구 전 사구 말은 사구 유지
         # (독립 리뷰: 먼저 타석 범위로 거른 뒤 매칭, 경고·가정 표현과 투구 내 실제 3볼 사구 보호)
+        pa_near = [c for c in near if c.t >= tr.before.t - ASR_LEAD]
         walk_in_pa = None if played or _lag_in_play(cues, tr) or not forced else (
-            _speech([c for c in near if c.t >= tr.before.t - ASR_LEAD], *WALK_WORDS)
-            or _has(near, "ball_four"))
+            _walk_speech(pa_near, tr.runs, tr.before.strikes) or _has(near, "ball_four"))
         piece = _piece_sec(cues)
         next_pa_hbp = hbp_speech is not None and (
             hbp_speech.t >= tr.t
@@ -1106,7 +1144,7 @@ def _merge_split(trs: Sequence[Transition], cues: Sequence[Cue]) -> list[Transit
             and tr.runs == 1  # 둘 이상이면 뒤 타자의 타점이 섞였다(독립 리뷰)
         )
         if late_run and prev is not None:
-            said = [c for c in _near(cues, prev.t) if c.t > prev.before.t]
+            said = [c for c in _near(cues, prev.t) if prev.before.t < c.t < tr.t]
             view = _pitch_view(cues, prev)
             # 잡았다는 말만으로는 주자가 3루에 묶였을 수도 있다 — 들어왔다는 말까지 있어야 한다
             sf = _speech(said, *SF_STRONG) or (
@@ -1445,9 +1483,9 @@ def _walk_off_kind(near: Sequence[Cue]) -> Optional[tuple[str, Cue]]:
         ("balk", _speech(near, "보크") or _has(near, "pitcher_stops")),
         ("wild_pitch", _speech(near, "폭투")),
         ("passed_ball", _speech(near, "포일")),
-        ("hbp", _has(near, "hit_by_pitch") or _speech(near, *HBP_WORDS)),
+        ("hbp", _has(near, "hit_by_pitch") or _hbp_speech(near, runs=1)),
         ("dropped_third_strike", _speech(near, "낫아웃", "낫 아웃")),
-        ("walk", _speech(near, *WALK_WORDS) or _has(near, "ball_four")),
+        ("walk", _walk_speech(near, runs=1, strikes=None) or _has(near, "ball_four")),
         ("sac_fly", _speech(near, "희생플라이", "희생 플라이") or _has(near, "deep_fly")),
     )
     for code, cue in checks:
@@ -1763,6 +1801,7 @@ PITCH_CHANGE_SPIKE_JUMP = 30  # 단일 판독 급상승 스파이크 상한(뒷�
 PITCH_CHANGE_CONFIRM_GAP = 15  # min_repeat>=2 확인 시 새 투수 투구 수 허용 증가 폭
 PITCH_CHANGE_CONFIRM_SEC = 45.0  # min_repeat>=2 확인 창 상한(초 — 원거리 오독 결합 방지)
 SUB_DEDUP_SEC = 60.0  # 같은 수비 팀 투수 교체 중복 방지 창(초)
+MAX_VALID_INNING = 15  # 투구 수(109·21 등)를 이닝으로 오독한 비정상 이닝 차단 상한
 
 
 def _pitch_count_changes(
@@ -1771,15 +1810,30 @@ def _pitch_count_changes(
     """점수판 투구 수(pitch_count) 초기화·급감으로 투수 교체를 감지한다.
 
     원정 공격(top)은 홈 팀 투수, 홈 공격(bot)은 원정 팀 투수가 던지므로 반 이닝 종류별로
-    독립 추적한다. 안정 반 이닝의 시간 구간 밖 이닝 오독, 동일 시각 중복 판독,
-    1장 급상승 스파이크(10→21→11·12→92→13), 1장 급락 오독(68→0→69)을 모두 걸러낸다.
+    독립 추적한다. 안정 반 이닝 밖의 이닝 오독(109회·21회 등), 동일 시각 중복 판독,
+    1~2장 급상승 구속 스파이크(13→153→153→18), 1장 급락 오독(68→0→69)을 모두 걸러낸다.
     """
+    max_inning = max(MAX_VALID_INNING, max((s.inning for s in stable), default=0))
     raw = [r for r in sorted(readings, key=lambda x: x.t)
            if r.pitch_count is not None and 0 <= r.pitch_count <= MAX_PITCH_COUNT
-           and r.half in ("top", "bot") and r.inning >= 1]
+           and r.half in ("top", "bot") and 1 <= r.inning <= max_inning]
     by_half: dict[str, list[Reading]] = {}
     for half in ("top", "bot"):
-        cand = [r for r in raw if r.half == half]
+        st_half = [s for s in stable if s.half == half and 1 <= s.inning <= max_inning]
+        min_st = min((s.inning for s in st_half), default=1)
+        max_st = max((s.inning for s in st_half), default=max_inning)
+        max_st_t = max((s.t for s in st_half), default=-1e9)
+        cand = []
+        for r in raw:
+            if r.half != half:
+                continue
+            # 안정(stable) 이닝 범위 [min_st, max_st] 밖의 이닝 오독 제거
+            # (중간 이닝 누락은 [5, 7] 범위로 보존, 실시간 끝단 신규 이닝 +2 허용)
+            if st_half:
+                hi = max_st + 2 if r.t > max_st_t else max_st
+                if not (min_st <= r.inning <= hi):
+                    continue
+            cand.append(r)
         # 앞뒤 판독이 같은 이닝인데 가운데 1장만 다른 이닝이면(2회→5회 1장→2회) 이닝 오독으로 제거
         cleaned: list[Reading] = []
         for idx, r in enumerate(cand):
@@ -1798,6 +1852,8 @@ def _pitch_count_changes(
     found: list[Judgment] = []
     for half, seq in by_half.items():
         cur_max: Optional[int] = None
+        cur_max_t = -1e9
+        cur_max_inning: Optional[int] = None
         last_sub_t = -1e9
         last_sub_inning: Optional[int] = None
         for i, r in enumerate(seq):
@@ -1814,21 +1870,39 @@ def _pitch_count_changes(
                         for t in tail[:2]
                     )
                     if confirmed:
-                        cur_max = pc
+                        cur_max, cur_max_t, cur_max_inning = pc, r.t, r.inning
                 else:
-                    cur_max = pc
+                    cur_max, cur_max_t, cur_max_inning = pc, r.t, r.inning
                 continue
             if pc >= cur_max:
                 jump = pc - cur_max
+                # 구속(149~156 km/h) 1~2장 스파이크: 같은 이닝·단시간 +30 급등 뒤 원복 시 무시
+                # (이닝 점프나 중간 교체 리셋(t < cur_max) 이후는 스파이크로 보지 않는다)
+                near_prev = (
+                    r.inning == cur_max_inning or r.t - cur_max_t <= PITCH_CHANGE_CONFIRM_SEC
+                )
+                if jump >= PITCH_CHANGE_SPIKE_JUMP and near_prev:
+                    reverted = False
+                    for t in tail[:3]:
+                        if t.pitch_count is None:
+                            continue
+                        if t.pitch_count < cur_max:
+                            break
+                        if (t.inning <= r.inning + 1
+                                and t.pitch_count <= cur_max + PITCH_CHANGE_SPIKE_JUMP):
+                            reverted = True
+                            break
+                    if reverted:
+                        continue
                 # min_repeat>=2에서 DROP(5) 이상 상승은 다음 판독 뒷받침이 있어야 cur_max 갱신
                 # (10→21→11 · 교체 직후 0→12→1 단일 상승 스파이크 오탐 차단, 독립 리뷰)
                 need_confirm = (jump >= PITCH_CHANGE_DROP if min_repeat >= 2
                                 else jump > PITCH_CHANGE_SPIKE_JUMP)
                 if not need_confirm:
-                    cur_max = pc
+                    cur_max, cur_max_t, cur_max_inning = pc, r.t, r.inning
                 elif any(t.pitch_count is not None and t.pitch_count >= pc - 5
                          for t in tail[:2]):
-                    cur_max = pc
+                    cur_max, cur_max_t, cur_max_inning = pc, r.t, r.inning
                 continue
             # 감소 — 교체 후보 조건 확인
             if (cur_max < PITCH_CHANGE_MIN_PREV
@@ -1855,16 +1929,23 @@ def _pitch_count_changes(
                 if not ok:
                     continue
             else:
-                if (tail and tail[0].pitch_count is not None
-                        and tail[0].pitch_count >= cur_max - 2):
-                    continue
+                if tail and tail[0].pitch_count is not None:
+                    n0 = tail[0]
+                    assert n0.pitch_count is not None
+                    same_short = (
+                        n0.inning == r.inning and n0.t - r.t <= PITCH_CHANGE_CONFIRM_SEC
+                    )
+                    if n0.pitch_count >= cur_max - 2 or (
+                        same_short and n0.pitch_count > pc + PITCH_CHANGE_CONFIRM_GAP
+                    ):
+                        continue
             found.append(Judgment(
                 r.t, "sub", "pitcher", 0.75,
                 [f"[점수판] 투구 수 {cur_max}→{pc} ({r.t:.0f}s)"], None,
                 {"inning": r.inning, "half": half,
                  "pitch_count_before": cur_max, "pitch_count_after": pc},
             ))
-            cur_max = pc
+            cur_max, cur_max_t, cur_max_inning = pc, r.t, r.inning
             last_sub_t = r.t
             last_sub_inning = r.inning
     return sorted(found, key=lambda j: j.t)
@@ -2109,8 +2190,22 @@ def _commentary_says(t: float, heard: Sequence[Cue], window: tuple[float, float]
         lo = tr.before.t - piece if tr.half_change else tr.before.t
         near += [c for c in heard if (c.t > lo if tr.half_change else c.t >= lo)
                  and c.t <= tr.t + window[1] and c not in near]
-    return {code for code, _, words in _CUE_ONLY
-            if (_dp_said(near) if code == "double_play" else _speech(near, *words))}
+    said: set[str] = set()
+    for code, _, words in _CUE_ONLY:
+        if code == "double_play":
+            hit = _dp_said(near) is not None
+        elif code == "hbp":
+            hit = _hbp_speech(near, tr.runs if tr is not None else 1) is not None
+        elif code == "walk":
+            hit = _walk_speech(
+                near, tr.runs if tr is not None else 1,
+                tr.before.strikes if tr is not None else None,
+            ) is not None
+        else:
+            hit = _speech(near, *words) is not None
+        if hit:
+            said.add(code)
+    return said
 
 
 def _agrees(code: str, said: set[str]) -> bool:
@@ -2304,7 +2399,14 @@ GENERIC_CODES = frozenset({"out", "reach", "runner", "pitcher"})
 
 def _keyword_judgment(cues: Sequence[Cue], conf: float, label: str) -> Optional[Judgment]:
     for code, kind, words in _CUE_ONLY:
-        hit = _dp_said(cues) if code == "double_play" else _speech(cues, *words)
+        if code == "double_play":
+            hit = _dp_said(cues)
+        elif code == "hbp":
+            hit = _hbp_speech(cues, runs=1)
+        elif code == "walk":
+            hit = _walk_speech(cues, runs=1, strikes=None)
+        else:
+            hit = _speech(cues, *words)
         if hit is not None:
             return Judgment(hit.t, kind, code, conf, [f"단서만({label}): " + _ev(hit)])
     return None
