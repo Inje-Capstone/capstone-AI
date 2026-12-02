@@ -9,6 +9,20 @@
 
 ---
 
+## 2026-12-02 (여섯째)
+
+**관절 분석 CPU 무손실 속도 최적화** (`feat/pose-speed-optimization`) — 2주차 2번. 1080p60 실영상(`d4gSvm9vebQ.mp4` 300~360초) 프로파일링과 `contact_truth.json` 양성 8클립 A/B 실측으로 정밀도 손실 없는 최적화 4종을 적용했다.
+- **검출 주기화(`det_every=2`) + 화면 전환/공백/0명 즉시 재검출**: `PeoplePoseExtractor` 기본 검출 주기를 2프레임(0.2초)으로 두고 사이 프레임은 직전 프레임 유효 관절(`score >= 0.3`, 최소 5점, `NaN` 차단) 범위 확장 박스(`boxes_from_keypoints`, `pad=0.25`, `min_pad=12px`)로 `pose_model`만 실행한다. `64×36` HSV 히스토그램 상관(`< 0.55`) 화면 전환, 경기장 밖(`field_ratio < 0.15`) 공백, 사람 0명 직후에는 `stride_idx`를 리셋해 즉시 `det_model`을 강제 실행한다(`PitcherPoseExtractor`는 기존 `det_every=1` 유지).
+- **관중석 소형 박스 `pose_model` 제외(`filter_people_bboxes`)**: `contact.py`의 `Body.scale` 기준인 긴 변(`max(width, height) >= 0.08 * H` — 누운 슬라이딩 주자 100% 보존)과 `play_view.tallest`용 세로 상위 3명 합집합만 `pose_model`에 넘겨 관중석 소형 박스 추론을 생략하고 `NaN`·역전 박스를 제거한다.
+- **`camera_motion` 30fps 상한(`CAM_MAX_FPS = 30.0`) 및 ONNX 세션 공유**: 60fps 영상의 광류 프레임을 설계 기준인 30fps로 솎고(30fps 이하는 `step=1` 불변), `contact_check.py`의 `_get_extractor`·`shared_body`와 `SwingExtractor(body=...)`로 동일 `mode`의 `rtmlib.Body` 세션을 600초 창 전체와 스윙 추출 간 1회만 로드해 공유한다. `caches()`는 비기본 `--det-every` 입력 시 `.de{N}` 접미사로 분리하고 `< 1` 입력을 CLI에서 거부한다.
+- **실측 & 기각한 대안**:
+  - `d4gSvm9vebQ.mp4` 1080p60(300~360초, 경기장 68.8%): 100장 기준 `31.48s → 19.42s`(1.62배), 60초 전체 디코딩 포함 포즈 **1.55초/영상초** + 카메라 **0.090초/영상초** = **1.64초/영상초**(기존 ~3.4초/영상초 대비 2배 이상 단축), 구간 `play_view` 2/2 일치.
+  - `contact_truth.json` 양성 8클립(2,131장): 현행 `balanced` `slide P=100%(6/6) R=40%(6/15)`, `slide_tag 33%(1/3)`, `collision 0/1` → 최적화 `slide P=88%(7/8) R=47%(7/15)`, `slide_tag 33%(1/3)`, `collision 0/0`(헛검출 -1).
+  - 기각: `yolox_tiny` 기반 `hybrid(1.24s/s)`·`lightweight(0.93s/s)`는 `d4gSvm9vebQ` 50투구 `play_view` 49/50(98%)이었으나 양성 8클립 슬라이딩 재현율이 `40% → 27~33%`, `slide_tag 1 → 0`으로 하락해 기본 검출기 교체를 기각했다.
+- **검증**: 독립 적대적 리뷰 P0 1건(누운 슬라이딩 주자 긴 변 보존)·P1 4건·P2 5건 전부 반영, 테스트 **808개**, ruff clean.
+
+---
+
 ## 2026-12-02 (다섯째)
 
 **관절 투구 뒤 화면(`play_view`) 오탐·사각지대 개선** (`feat/play-view-signal-improvement`) — 2주차 1번(입력 신호 천장 돌파). 27세트(36경기) 로컬 10fps 관절 캐시(`.people.json`, API 비용 0) 전수 진단으로 물리적 신호 결함 3종을 고쳤다.

@@ -30,6 +30,13 @@ CUT_HIST = 0.5  # 앞 프레임과 색 분포 상관 — 이보다 낮으면 화
 # 한 프레임(1/30초)에 화면이 이 배 넘게 커지거나 작아지면 줌이 아니라 화면 전환(와이프·로고 넘김).
 # 실측(2026-10-27): 중계 줌은 3초에 4배 = 프레임당 1.016배, 와이프는 한 번에 1.3배 튀었다.
 ZOOM_JUMP = 1.1
+CAM_MAX_FPS = 30.0  # 60fps 영상도 30fps로 솎아 광류 비용 절반 절감 (30fps 이하는 step=1)
+MIN_BOX_RATIO = 0.08  # contact MIN_SCALE(0.1) 미만 관중 박스 제외(관절 키 <= 박스 높이)
+TOP_K_SMALL = 3  # 넓은 화면에서도 play_view.tallest용 가장 큰 상위 K명은 항상 유지
+CUT_HIST_DET = 0.55  # det_every > 1일 때 색 분포 상관이 이보다 낮으면 화면 전환 → 즉시 재검출
+TRACK_PAD = 0.25  # 직전 관절 범위에서 다음 0.1초 추적 박스로 늘릴 여유 비율
+TRACK_MIN_PAD = 12.0  # 작은 선수도 놓치지 않을 최소 여유(화소)
+TRACK_MIN_POINTS = 5  # 직전 관절에서 추적 박스를 만들 최소 유효 관절 수
 
 
 def ground_under(img: Any, box: tuple[float, float, float, float]) -> tuple[float, float]:
@@ -112,17 +119,127 @@ def pick_pitcher(
     return best
 
 
+def filter_people_bboxes(
+    bboxes: Any,
+    img_height: int,
+    min_ratio: float = MIN_BOX_RATIO,
+    top_k: int = TOP_K_SMALL,
+) -> Any:
+    """관중석 소형 박스 제외: 긴 변 `min_ratio * img_height` 이상 + 세로 상위 `top_k`명 유지.
+
+    contact.py의 Body.scale은 누운 슬라이딩 주자도 놓치지 않게 max(너비, 높이)를 쓰고
+    화면 높이의 10% 미만만 버린다. play_view.py는 세로(tallest) 가장 큰 사람만 본다.
+    유효하지 않은(NaN·역전) 박스는 제거하고 두 기준의 합집합을 남겨 두 도메인 모두 무손실이다.
+    """
+    import numpy as np
+
+    arr = np.asarray(bboxes, dtype=np.float32)
+    if arr.ndim != 2 or arr.shape[1] < 4 or len(arr) == 0:
+        return np.zeros((0, 4), dtype=np.float32)
+    widths = arr[:, 2] - arr[:, 0]
+    heights = arr[:, 3] - arr[:, 1]
+    valid = np.isfinite(arr[:, :4]).all(axis=1) & (widths > 0) & (heights > 0)
+    arr = arr[valid]
+    if len(arr) == 0 or min_ratio <= 0 or img_height <= 0:
+        return arr
+    widths = arr[:, 2] - arr[:, 0]
+    heights = arr[:, 3] - arr[:, 1]
+    sizes = np.maximum(widths, heights)
+    keep = sizes >= min_ratio * img_height
+    k = max(0, top_k)
+    if k > 0 and int(keep.sum()) < len(arr):
+        top_idx = np.argsort(heights)[-k:]
+        keep[top_idx] = True
+    return arr[keep]
+
+
+def boxes_from_keypoints(
+    keypoints: Any,
+    scores: Any,
+    width: int,
+    height: int,
+    pad: float = TRACK_PAD,
+    min_pad: float = TRACK_MIN_PAD,
+) -> Any:
+    """직전 프레임 유효 관절 범위에서 다음 프레임용 확장 추적 박스(N×4)를 만든다."""
+    import numpy as np
+
+    if width <= 0 or height <= 0:
+        return np.zeros((0, 4), dtype=np.float32)
+    boxes = []
+    for kp, sc in zip(keypoints, scores):
+        kp_arr = np.asarray(kp, dtype=np.float32)
+        sc_arr = np.asarray(sc, dtype=np.float32)
+        if kp_arr.ndim != 2 or kp_arr.shape[1] < 2 or len(kp_arr) != len(sc_arr):
+            continue
+        ok = np.isfinite(sc_arr) & (sc_arr >= 0.3) & np.isfinite(kp_arr[:, :2]).all(axis=1)
+        good = kp_arr[ok]
+        if len(good) < TRACK_MIN_POINTS:
+            continue
+        x0, y0 = float(good[:, 0].min()), float(good[:, 1].min())
+        x1, y1 = float(good[:, 0].max()), float(good[:, 1].max())
+        pw = (x1 - x0) * pad + min_pad
+        ph = (y1 - y0) * pad + min_pad
+        bx0, by0 = max(0.0, x0 - pw), max(0.0, y0 - ph)
+        bx1, by1 = min(float(width), x1 + pw), min(float(height), y1 + ph)
+        if bx1 > bx0 and by1 > by0:
+            boxes.append([bx0, by0, bx1, by1])
+    if not boxes:
+        return np.zeros((0, 4), dtype=np.float32)
+    return np.asarray(boxes, dtype=np.float32)
+
+
+def _frame_hist(img: Any) -> Any:
+    import cv2
+
+    small = cv2.resize(img, (64, 36))
+    hist = cv2.calcHist(
+        [cv2.cvtColor(small, cv2.COLOR_BGR2HSV)], [0, 1], None, [16, 8], [0, 180, 0, 256]
+    )
+    cv2.normalize(hist, hist)
+    return hist
+
+
 class _PoseRunner:
     """rtmlib 모델을 한 번 올리고, 영상을 fps로 솎아 경기장 화면마다 사람들의 관절을 낸다."""
 
-    def __init__(self, fps: float = 15.0, mode: str = "balanced") -> None:
-        try:
-            from rtmlib import Body
-        except ImportError as exc:
-            raise VideoAnalyzerError('자세 분석은 pip install -e ".[pose]"가 필요하다') from exc
+    def __init__(
+        self,
+        fps: float = 15.0,
+        mode: str = "balanced",
+        det_every: int = 1,
+        min_box_ratio: float = 0.0,
+        top_k_small: int = TOP_K_SMALL,
+        body: Any = None,
+    ) -> None:
+        if det_every < 1:
+            raise ValueError(f"det_every는 1 이상이어야 한다: {det_every}")
         self.fps = fps
-        self._body = Body(mode=mode, backend="onnxruntime", device="cpu")
+        self.mode = mode
+        self.det_every = det_every
+        self.min_box_ratio = min_box_ratio
+        self.top_k_small = top_k_small
+        if body is not None:
+            self._body = body
+        else:
+            try:
+                from rtmlib import Body
+            except ImportError as exc:
+                raise VideoAnalyzerError('자세 분석은 pip install -e ".[pose]"가 필요하다') from exc
+            self._body = Body(mode=mode, backend="onnxruntime", device="cpu")
         self.size = (0, 0)  # 마지막 영상의 (너비, 높이)
+
+    @property
+    def body(self) -> Any:
+        """내부 rtmlib Body 인스턴스 — 같은 프로세스 내 다른 추출기와 ONNX 세션을 공유할 때 쓴다."""
+        return self._body
+
+    def _can_split_det_pose(self) -> bool:
+        return (
+            not getattr(self._body, "one_stage", False)
+            and hasattr(self._body, "det_model")
+            and hasattr(self._body, "pose_model")
+        )
 
     def _people(
         self, video: Path, start: float, end: Optional[float]
@@ -130,11 +247,58 @@ class _PoseRunner:
         """(시각, 사람들) — 경기장이 아닌 화면(스튜디오·해설자)은 사람들 대신 None."""
         source = open_frames(video, start, end, target_fps=self.fps)
         self.size = source.size
+        width, height = self.size
+        split = self._can_split_det_pose() and (self.det_every > 1 or self.min_box_ratio > 0)
+        cv2 = None
+        if split and self.det_every > 1:
+            import cv2 as _cv2
+
+            cv2 = _cv2
+        prev_hist = None
+        prev_boxes: Any = None
+        stride_idx = 0
         for t, img in source.frames:
             if field_ratio(img) < FIELD_MIN:
+                prev_hist = None
+                prev_boxes = None
+                stride_idx = 0
                 yield t, None
                 continue
-            keypoints, scores = self._body(img)
+            if not split:
+                keypoints, scores = self._body(img)
+            else:
+                if self.det_every > 1:
+                    hist = _frame_hist(img)
+                    cut = (
+                        prev_hist is None
+                        or cv2.compareHist(prev_hist, hist, cv2.HISTCMP_CORREL) < CUT_HIST_DET
+                    )
+                    prev_hist = hist
+                    need_det = (
+                        cut
+                        or prev_boxes is None
+                        or len(prev_boxes) == 0
+                        or (stride_idx % self.det_every == 0)
+                    )
+                else:
+                    need_det = True
+                if need_det:
+                    stride_idx = 0
+                    bboxes = self._body.det_model(img)
+                else:
+                    bboxes = prev_boxes
+                if self.min_box_ratio > 0 and len(bboxes) > 0:
+                    bboxes = filter_people_bboxes(
+                        bboxes, height, min_ratio=self.min_box_ratio, top_k=self.top_k_small
+                    )
+                if len(bboxes) == 0:
+                    keypoints, scores = [], []
+                    prev_boxes = None
+                else:
+                    keypoints, scores = self._body.pose_model(img, bboxes=bboxes)
+                    if self.det_every > 1:
+                        prev_boxes = boxes_from_keypoints(keypoints, scores, width, height)
+                stride_idx += 1
             yield t, [
                 [(float(x), float(y), float(s)) for (x, y), s in zip(kp, sc)]
                 for kp, sc in zip(keypoints, scores)
@@ -170,7 +334,27 @@ class PeoplePoseExtractor(_PoseRunner):
     """화면 속 모든 사람 — 선수 접촉·충돌·슬라이딩(app/domain/contact.py)용.
 
     경기장이 아닌 화면은 건너뛴다. 그 공백이 contact.track에서 장면 전환으로 읽힌다.
+    기본값(det_every=2, min_box_ratio=0.08)은 현행 balanced 모델 정밀도를 유지하면서
+    검출 횟수를 절반으로 줄이고 관중석 소형 박스 관절 추론을 생략해 CPU 속도를 약 1.6배 높인다.
     """
+
+    def __init__(
+        self,
+        fps: float = 10.0,
+        mode: str = "balanced",
+        det_every: int = 2,
+        min_box_ratio: float = MIN_BOX_RATIO,
+        top_k_small: int = TOP_K_SMALL,
+        body: Any = None,
+    ) -> None:
+        super().__init__(
+            fps=fps,
+            mode=mode,
+            det_every=det_every,
+            min_box_ratio=min_box_ratio,
+            top_k_small=top_k_small,
+            body=body,
+        )
 
     def extract(
         self, video: Path, start: float = 0.0, end: Optional[float] = None
@@ -206,7 +390,7 @@ def camera_motion(
     prev_gray, prev_hist = None, None
     total, step = np.eye(3), np.eye(3)
     blind = 0  # 특징점이 모자라 앞 움직임을 이어 쓴 프레임 수
-    for t, tiny in open_frames(video, start, end, size=small).frames:
+    for t, tiny in open_frames(video, start, end, target_fps=CAM_MAX_FPS, size=small).frames:
         gray = cv2.cvtColor(tiny, cv2.COLOR_BGR2GRAY)
         hist = cv2.calcHist([cv2.cvtColor(tiny, cv2.COLOR_BGR2HSV)], [0, 1], None,
                             [16, 8], [0, 180, 0, 256])

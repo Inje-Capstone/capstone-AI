@@ -394,13 +394,17 @@ def main() -> int:
                     "segments": transcriber.transcribe(args.audio or args.video, n, s)}):
                 save(out_path, snap)
     if args.pose and span:  # 판정 신호: 해설·VLM 말 없이 동작을 직접 잰다(contact.py)
-        from contact_check import MIN_SCALE, summarize_long
+        from contact_check import DET_EVERY, MIN_SCALE, shared_body, summarize_long
 
-        pose_args = argparse.Namespace(fps=10.0, mode="balanced", min_scale=MIN_SCALE)
+        pose_args = argparse.Namespace(
+            fps=10.0, mode="balanced", min_scale=MIN_SCALE, det_every=DET_EVERY
+        )
         snap["pose"] = summarize_long(args.video, pose_args, *span)
         from app.adapters.video.pitch_view import SwingExtractor
 
-        swings = SwingExtractor().extract(args.video, *span)
+        swings = SwingExtractor(mode=pose_args.mode, body=shared_body(pose_args.mode)).extract(
+            args.video, *span
+        )
         from contact_check import views_after  # 투구 뒤 화면: 공이 맞아 나갔나
 
         untils = [swings[i + 1]["t0"] if i + 1 < len(swings) else None for i in range(len(swings))]

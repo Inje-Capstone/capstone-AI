@@ -166,8 +166,8 @@ def pitch_shots(video: Path, start: float = 0.0, end: Optional[float] = None) ->
 class SwingExtractor(_PoseRunner):
     """투구 화면마다 타자 스윙을 잰다. 결과 시각은 영상 기준 초."""
 
-    def __init__(self, mode: str = "balanced") -> None:
-        super().__init__(fps=FRAME_FPS, mode=mode)
+    def __init__(self, mode: str = "balanced", body: Any = None) -> None:
+        super().__init__(fps=FRAME_FPS, mode=mode, body=body)
 
     def _roles(self, video: Path, shot: Shot) -> Optional[Roles]:
         for frac in ROLE_FRACS:
