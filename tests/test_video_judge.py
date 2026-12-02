@@ -39,15 +39,19 @@ ROOT = Path(__file__).resolve().parents[1]
 E = (False, False, False)
 
 
-def R(t, outs=0, bases=E, balls=0, strikes=0, away=0, home=0, inning=3, half="top"):
-    return Reading(float(t), inning, half, balls, strikes, outs, bases, away, home)
+def R(t, outs=0, bases=E, balls=0, strikes=0, away=0, home=0, inning=3, half="top",
+      pitch_count=None):
+    return Reading(
+        float(t), inning, half, balls, strikes, outs, bases, away, home,
+        pitch_count=pitch_count,
+    )
 
 
 def twice(*readings):
     """점수판은 같은 화면이 여러 번 읽혀야 인정된다 — 판독마다 0.5초 뒤 한 번 더."""
     out = []
     for r in readings:
-        out += [r, Reading(r.t + 0.5, *r.key())]
+        out += [r, Reading(r.t + 0.5, *r.key(), pitch_count=r.pitch_count)]
     return out
 
 
@@ -3962,3 +3966,94 @@ def test_pr22_strikeout_dp_sacfly_generalization():
     no_pose_cs = [Cue(22, "speech", "2루 도루 실패")]
     assert "double_play" not in [j.code for j in judge(cs_reads, no_pose_cs)
                                  if j.transition is not None]
+
+
+def test_pitch_count_leading_and_boundary_inning_spike_does_not_drop_real_sub():
+    """MBC 스포츠+ 실측(T93FGIYBM8E) — 시계열 첫 장 1장 상향 이닝 오독(7회 91→6회 91→102→10)이나
+    이닝 경계 1장 상향 오독(5→7→6→6)이 뒤 정상 이닝 블록과 투수 교체(102→10)를 날리지 않는다."""
+    # 1. 시작 1장 상향 이닝 오독(720s 7bot 91) 뒤 6bot 91→102→10 + 해설 750s 교차 확증
+    reads = [
+        R(720.0, inning=7, half="bot", balls=2, strikes=2, outs=0, pitch_count=91),
+        R(731.0, inning=6, half="bot", balls=2, strikes=2, outs=0, pitch_count=91),
+        R(735.0, inning=6, half="bot", outs=1, pitch_count=92),
+        R(749.0, inning=6, half="bot", outs=2, pitch_count=96),
+        R(758.0, inning=6, half="bot", outs=2, pitch_count=102),
+        R(771.0, inning=6, half="bot", outs=2, pitch_count=102),
+        R(782.0, inning=6, half="bot", balls=1, strikes=1, outs=2, pitch_count=10),
+        R(940.0, inning=7, half="bot", outs=0, pitch_count=5),
+    ]
+    cues = [Cue(750.0, "speech", "결국 이제 마운드 교체")]
+    subs = [j for j in judge_checked(reads, cues, min_repeat=1) if j.kind == "sub"]
+    assert len(subs) == 2
+    assert subs[0].detail["inning"] == 6 and subs[0].detail["check"] == "confirmed"
+    assert (subs[0].detail["pitch_count_before"], subs[0].detail["pitch_count_after"]) == (102, 10)
+    assert subs[1].detail["inning"] == 7
+    assert (subs[1].detail["pitch_count_before"], subs[1].detail["pitch_count_after"]) == (10, 5)
+
+    # 2. 이닝 경계 1장 상향 오독(5→7→6→6) 제거 + 동일 시각 중복 판독(t=513 pc=18, 66) 정리
+    boundary = [
+        R(500.0, inning=5, half="top", pitch_count=63),
+        R(513.0, inning=5, half="top", pitch_count=18),
+        R(513.0, inning=5, half="top", pitch_count=66),
+        R(600.0, inning=7, half="top", pitch_count=70),  # 1장 상향 오독
+        R(620.0, inning=6, half="top", pitch_count=82),
+        R(660.0, inning=6, half="top", pitch_count=87),
+        R(696.0, inning=6, half="top", pitch_count=3),
+        R(703.0, inning=6, half="top", pitch_count=6),
+    ]
+    b_subs = [j for j in judge(boundary, [], min_repeat=1) if j.kind == "sub"]
+    assert len(b_subs) == 1
+    assert b_subs[0].t == 696.0 and b_subs[0].detail["inning"] == 6
+    assert (
+        b_subs[0].detail["pitch_count_before"],
+        b_subs[0].detail["pitch_count_after"],
+    ) == (87, 3)
+
+    # 3. 반례: 정상 이닝 진행(6→7 1장→8)과 중간 1장 하향 오독(7→6 1장→7)은 정상 유지
+    normal = [
+        R(100.0, inning=6, half="top", pitch_count=80),
+        R(200.0, inning=7, half="top", pitch_count=4),
+        R(300.0, inning=8, half="top", pitch_count=12),
+    ]
+    n_subs = [j for j in judge(normal, [], min_repeat=1) if j.kind == "sub"]
+    assert len(n_subs) == 1 and n_subs[0].t == 200.0 and n_subs[0].detail["inning"] == 7
+
+    down_spike = [
+        R(100.0, inning=7, half="top", pitch_count=20),
+        R(110.0, inning=6, half="top", pitch_count=3),  # 1장 하향 오독
+        R(120.0, inning=7, half="top", pitch_count=21),
+    ]
+    assert [j for j in judge(down_spike, [], min_repeat=1) if j.kind == "sub"] == []
+
+    # 4. 리뷰 P1 반례(min_repeat=2): 6→7회 진입 뒤 과거 5회 하향 오독 2장이 7회 첫 장을 지우지 않음
+    past_two = [
+        R(500.0, inning=5, half="top", pitch_count=60),
+        R(510.0, inning=5, half="top", pitch_count=61),
+        R(600.0, inning=6, half="top", pitch_count=80),
+        R(610.0, inning=6, half="top", pitch_count=82),
+        R(700.0, inning=7, half="top", pitch_count=2),
+        R(710.0, inning=5, half="top", pitch_count=3),  # 과거 이닝 하향 오독 2장
+        R(720.0, inning=5, half="top", pitch_count=4),
+        R(730.0, inning=7, half="top", pitch_count=5),
+    ]
+    p1_subs = [j for j in judge(past_two, [], min_repeat=2) if j.kind == "sub"]
+    assert len(p1_subs) == 1 and p1_subs[0].t == 700.0 and p1_subs[0].detail["inning"] == 7
+    assert (p1_subs[0].detail["pitch_count_before"], p1_subs[0].detail["pitch_count_after"]) == (
+        82, 2
+    )
+
+    # 5. 리뷰 P2 반례(min_repeat=2): 동일 시각에 정상 이닝 판독 뒤 오독 이닝이 붙어도 정상 판독 유지
+    same_t_bad = [
+        R(50.0, inning=5, half="top", pitch_count=60),
+        R(55.0, inning=5, half="top", pitch_count=61),
+        R(90.0, inning=6, half="top", pitch_count=80),
+        R(95.0, inning=6, half="top", pitch_count=81),
+        R(100.0, inning=6, half="top", pitch_count=3),
+        R(100.0, inning=5, half="top", pitch_count=3),  # 동일 시각 하향 오독
+        R(110.0, inning=6, half="top", pitch_count=4),
+    ]
+    p2_subs = [j for j in judge(same_t_bad, [], min_repeat=2) if j.kind == "sub"]
+    assert len(p2_subs) == 1 and p2_subs[0].t == 100.0 and p2_subs[0].detail["inning"] == 6
+    assert (p2_subs[0].detail["pitch_count_before"], p2_subs[0].detail["pitch_count_after"]) == (
+        81, 3
+    )

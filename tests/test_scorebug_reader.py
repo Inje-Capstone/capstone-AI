@@ -805,3 +805,32 @@ def test_layout_pitch_crop_used_only_for_v3(tmp_path):
     assert "drawbox=x=iw*0.5000:y=ih*0.0833:w=iw*0.2500:h=ih*0.5000" in vf_in
     vf_out = vlm_filter(lay_mask, (0.5, 0.5, 0.2, 0.2), 2.0)
     assert "drawbox=" not in vf_out
+
+
+def test_builtin_broadcast_layouts_have_valid_pitch_crops():
+    """7개 주요 KBO 중계 레이아웃이 crop을 포함하는 유효한 pitch_crop을 정의한다."""
+    from pathlib import Path
+
+    from app.adapters.video.scorebug_layout import Layout
+
+    root = Path(__file__).resolve().parents[1] / "data" / "scorebug_layouts"
+    required = (
+        "sbs_postseason_2025.json",
+        "kbs_postseason_box.json",
+        "mbc_postseason_box.json",
+        "tving_postseason.json",
+        "mbc_sports_plus.json",
+        "sbs_postseason_box.json",
+        "kbo_topleft_box.json",
+    )
+    for name in required:
+        lay = Layout.load(root / name)
+        assert lay.pitch_crop is not None, f"{name} pitch_crop 누락"
+        px, py, pw, ph = lay.pitch_crop
+        cx, cy, cw, ch = lay.crop
+        assert 0.0 <= px < 1.0 and 0.0 <= py < 1.0 and pw > 0.0 and ph > 0.0
+        assert px + pw <= 1.0001 and py + ph <= 1.0001
+        # pitch_crop은 본체 점수판(crop)을 포함하거나(동일/확장) 충분히 겹쳐야 한다
+        assert px <= cx + 1e-4 and py <= cy + 1e-4
+        assert px + pw >= cx + cw - 1e-4 and py + ph >= cy + ch - 1e-4
+        assert (pw * ph) > (cw * ch), f"{name} pitch_crop이 crop보다 확장되지 않음"

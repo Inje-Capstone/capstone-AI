@@ -1897,7 +1897,7 @@ def _pitch_count_changes(
         min_st = min((s.inning for s in st_half), default=1)
         max_st = max((s.inning for s in st_half), default=max_inning)
         max_st_t = max((s.t for s in st_half), default=-1e9)
-        cand = []
+        cand: list[Reading] = []
         for r in raw:
             if r.half != half:
                 continue
@@ -1907,18 +1907,33 @@ def _pitch_count_changes(
                 hi = max_st + 2 if r.t > max_st_t else max_st
                 if not (min_st <= r.inning <= hi):
                     continue
+            if cand and r.t == cand[-1].t:  # 동일 시각 중복 판독은 1장만
+                if r.inning == cand[-1].inning:
+                    cand[-1] = r
+                else:
+                    prev_c = cand[-2].inning if len(cand) >= 2 else None
+                    keep_prev = prev_c is not None and (
+                        cand[-1].inning == prev_c or r.inning < prev_c <= cand[-1].inning
+                    )
+                    if not keep_prev:
+                        cand[-1] = r
+                continue
             cand.append(r)
-        # 앞뒤 판독이 같은 이닝인데 가운데 1장만 다른 이닝이면(2회→5회 1장→2회) 이닝 오독으로 제거
+        # 앞뒤가 같은 이닝인 1장 오독(2→5→2)뿐 아니라, 시작·이닝 경계의 1장 상향 이닝 오독
+        # (7→6→6, 5→7→6→6)이 뒤 정상 이닝 블록을 통째로 역행 제거하는 것을 막는다.
+        # 단, 뒤 2장이 이미 지나온 과거 이닝(next_in < prev_in)이면 정상 진입 판독을 유지한다
         cleaned: list[Reading] = []
         for idx, r in enumerate(cand):
-            prev_in = cand[idx - 1].inning if idx > 0 else None
+            prev_in = cleaned[-1].inning if cleaned else None
             next_in = cand[idx + 1].inning if idx + 1 < len(cand) else None
+            next2_in = cand[idx + 2].inning if idx + 2 < len(cand) else None
             if prev_in is not None and next_in is not None and prev_in == next_in != r.inning:
                 continue
-            if cleaned and r.inning < cleaned[-1].inning:
+            if (prev_in != r.inning and next_in is not None and next2_in is not None
+                    and r.inning > next_in and next_in == next2_in
+                    and (prev_in is None or next_in >= prev_in)):
                 continue
-            if cleaned and r.t == cleaned[-1].t:  # 동일 시각 중복 판독은 1장만
-                cleaned[-1] = r
+            if cleaned and r.inning < cleaned[-1].inning:
                 continue
             cleaned.append(r)
         by_half[half] = cleaned
