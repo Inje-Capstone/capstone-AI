@@ -15,6 +15,7 @@
 아웃 5·볼넷 1이었고 공이 맞은 투구는 없었다.
 """
 
+import math
 from collections.abc import Sequence
 from typing import Optional
 
@@ -27,10 +28,56 @@ WIDE_SEC = 0.8  # 넓은 화면이 이만큼(초) 이어지면 공이 맞아 나
 EARLY_CLOSE_SEC = 1.8  # 초반 이 구간이 넓은 화면 없이 클로즈업이면 끝자락 소수 넓은 화면은 무시
 EARLY_MIN_SEC = 0.4  # 초반 클로즈업으로 인정할 최소 시간(초) — 단발 1프레임 스파이크 차단
 EMPTY_NO_PLAY_SEC = 2.0  # 경기장 화면 0장일 때 안 맞음으로 보려면 필요한 최소 관측 길이(초)
+# 방송 물리 원리: 타구가 맞으면 0.3~1.2초 안에 넓은 카메라로 컷 전환한다(40경기 551타구 98.7%).
+# 단일 투구 샷(<=10초)에서 정상 와인드업(>=1.0초) 뒤 투구 화면이 3.0초 이상 유지되면 미판정을
+# NO_PLAY로, 4.0초 이상 유지되면 후속 컷(다음 타석/교대 넓은 샷)의 IN_PLAY도 NO_PLAY로 보정한다
+PITCH_HOLD_MIN_LEAD = 1.0
+PITCH_HOLD_MAX_SHOT = 10.0
+PITCH_HOLD_UNKNOWN_SEC = 3.0
+PITCH_HOLD_OVERRIDE_SEC = 4.0
 _EPS = 1e-9
 MIN_JOINTS = 6
 IN_PLAY, NO_PLAY = "in_play", "no_play"
 VIEW_UNKNOWN = "view_unknown"  # 투구는 있었는데 화면으로 못 가름 — 앞 공의 화면을 대신 쓰지 않게
+
+
+def _finite_num(v: object) -> Optional[float]:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    try:
+        f = float(v)
+    except OverflowError:
+        return None
+    return f if math.isfinite(f) else None
+
+
+def resolve_pitch_view(
+    view: Optional[str],
+    t0: Optional[float],
+    t_pitch: Optional[float],
+    t1: Optional[float],
+) -> Optional[str]:
+    """투구 화면 유지 시간(`t1 - t_pitch`) 물리 신호로 `play_view` 결과를 보정한다.
+
+    스냅샷 JSON의 `s["view"]`는 `play_view()` 원시 결과를 보존하고, `pose_cues()`에서 이 함수로
+    보정한다(멱등). 타구가 인플레이로 맞으면 중계 카메라는 1초 안팎에 넓은 앵글로 전환한다.
+    단일 투구 샷(`<= PITCH_HOLD_MAX_SHOT`)에서 정상 투구 시점(`t_pitch - t0 >= PITCH_HOLD_MIN_LEAD`)
+    뒤 정면 투구 카메라가 3초 이상 그대로 머물렀다면 미판정(`None`/`VIEW_UNKNOWN`)은 공이 맞지
+    않았다(NO_PLAY). 4초 이상 머문 뒤 나온 넓은 화면(`IN_PLAY`)은 다음 타석·교대 화면이다.
+    """
+    a, p, b = _finite_num(t0), _finite_num(t_pitch), _finite_num(t1)
+    if a is None or p is None or b is None or not (a <= p <= b):
+        return view
+    shot = b - a
+    lead = p - a
+    hold = b - p
+    if shot > PITCH_HOLD_MAX_SHOT + _EPS or lead + _EPS < PITCH_HOLD_MIN_LEAD:
+        return view
+    if view in (None, VIEW_UNKNOWN) and hold + _EPS >= PITCH_HOLD_UNKNOWN_SEC:
+        return NO_PLAY
+    if view == IN_PLAY and hold + _EPS >= PITCH_HOLD_OVERRIDE_SEC:
+        return NO_PLAY
+    return view
 
 
 def tallest(frame: PeopleFrame) -> Optional[float]:

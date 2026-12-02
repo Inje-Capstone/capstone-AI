@@ -4190,3 +4190,64 @@ def test_pr24_double_steal_hit_through_and_wide_walk():
     warn_cues = w_cues[:-1] + [Cue(110.0, "speech", "볼넷 위기였는데 안타를 칩니다")]
     (jnw,) = [j for j in judge(w_reads, warn_cues) if j.transition is not None]
     assert jnw.code == "reach"
+
+
+def test_pose_cues_camera_hold_physics_recovers_no_asr_strikeout_and_walk():
+    """해설 없이 투구 화면 유지 시간 물리 신호만으로 삼진·볼넷을 복원하고 안타는 보존한다."""
+    # 1. 2S에서 view=None이지만 정면 카메라 3.1초 유지 → NO_PLAY → 삼진(해설 0건)
+    k_reads = twice(R(1070, balls=3, strikes=2, outs=1), R(1082, balls=0, strikes=0, outs=2))
+    k_cues = pose_cues({"swings": [
+        {"t0": "1074.0", "t": "1075.5", "t1": "1078.6", "swing": False, "clear": False,
+         "view": None},
+    ]})
+    assert any(c.kind == "no_play" and "투구 화면 유지" in c.text for c in k_cues)
+    (jk,) = [j for j in judge(k_reads, k_cues) if j.transition is not None]
+    assert jk.code == "strikeout"
+
+    # 리뷰 P1-2: "view" 키 없는(play_view 미실행) 스윙은 3.5s에 성급히 NO_PLAY 안 함, 4.0s만 허용
+    no_key_35 = pose_cues({"swings": [
+        {"t0": 10.0, "t": 12.0, "t1": 15.5, "swing": False, "clear": False},
+    ]})
+    assert any(c.kind == "view_unknown" for c in no_key_35)
+    no_key_40 = pose_cues({"swings": [
+        {"t0": 10.0, "t": 12.0, "t1": 16.0, "swing": False, "clear": False},
+    ]})
+    assert any(c.kind == "no_play" for c in no_key_40)
+    # 리뷰 P1-1 부수: t0=None이어도 TypeError 없이 안전 처리
+    none_t0 = pose_cues({"swings": [
+        {"t0": None, "t": 11.5, "t1": 14.5, "swing": False, "clear": False, "view": None},
+    ]})
+    assert any(c.kind == "view_unknown" for c in none_t0)
+
+    # 2. 0-2 헛스윙 후 4.3초 유지 뒤 다음 컷이 IN_PLAY 오분류 → NO_PLAY → 삼진(해설 0건)
+    k2_reads = twice(
+        R(512, balls=0, strikes=2, outs=0, bases=(True, False, False)),
+        R(520, balls=0, strikes=0, outs=1, bases=(True, False, False)),
+    )
+    k2_cues = pose_cues({"swings": [
+        {"t0": 512.41, "t": 517.92, "t1": 522.22, "swing": True, "clear": True, "view": "in_play"},
+    ]})
+    (jk2,) = [j for j in judge(k2_reads, k2_cues) if j.transition is not None]
+    assert jk2.code == "strikeout"
+
+    # 3. 3-1 볼넷 후 4.79초 유지 뒤 넓은 화면 → NO_PLAY → 볼넷(해설 0건)
+    w_reads = twice(
+        R(107, balls=3, strikes=1, outs=2, bases=(True, False, False)),
+        R(112, balls=0, strikes=0, outs=2, bases=(True, True, False)),
+    )
+    w_cues = pose_cues({"swings": [
+        {
+            "t0": 107.09, "t": 108.31, "t1": 113.10,
+            "swing": False, "clear": False, "view": "in_play",
+        },
+    ]})
+    (jw,) = [j for j in judge(w_reads, w_cues) if j.transition is not None]
+    assert jw.code == "walk"
+
+    # 4. 반례: 샷 시작 직후 가짜 스윙(lead=0.24s < 1.0s) 안타는 IN_PLAY 보존 → reach 유지
+    hit_reads = twice(R(544, outs=1), R(551, outs=1, bases=(True, False, False)))
+    hit_cues = pose_cues({"swings": [
+        {"t0": 542.28, "t": 542.52, "t1": 546.53, "swing": True, "clear": True, "view": "in_play"},
+    ]})
+    (jh,) = [j for j in judge(hit_reads, hit_cues) if j.transition is not None]
+    assert jh.code == "reach"

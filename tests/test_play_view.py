@@ -1,7 +1,14 @@
 """투구 뒤 화면 — 넓은 경기장(공이 맞아 나감)과 선수 클로즈업(안 맞음)을 사람 키로 가른다."""
 
 from app.domain.contact import PeopleFrame
-from app.domain.play_view import IN_PLAY, NO_PLAY, play_view, tallest
+from app.domain.play_view import (
+    IN_PLAY,
+    NO_PLAY,
+    VIEW_UNKNOWN,
+    play_view,
+    resolve_pitch_view,
+    tallest,
+)
 
 H = 1080
 
@@ -136,3 +143,36 @@ def test_views_after_passes_untils_handles_duplicates_and_window_boundary(monkey
 
     with pytest.raises(ValueError, match="untils"):
         contact_check.views_after(tmp_path / "g.mp4", args, [10.0, 20.0], 0.0, 60.0, untils=[15.0])
+
+
+def test_resolve_pitch_view_uses_camera_hold_duration_physics():
+    """단일 투구 샷에서 정상 와인드업 뒤 정면 카메라 유지 시간으로 NO_PLAY를 보정한다."""
+    # 1. 미판정(None/VIEW_UNKNOWN): hold >= 3.0s → NO_PLAY, 2.99s는 유지
+    assert resolve_pitch_view(None, 10.0, 11.5, 14.5) == NO_PLAY
+    assert resolve_pitch_view(VIEW_UNKNOWN, 10.0, 11.5, 14.5) == NO_PLAY
+    assert resolve_pitch_view(None, 10.0, 11.5, 14.49) is None
+    assert resolve_pitch_view(VIEW_UNKNOWN, 10.0, 11.5, 14.49) == VIEW_UNKNOWN
+
+    # 2. IN_PLAY 보정: hold >= 4.0s → NO_PLAY (다음 타석 넓은 화면 차단), 3.99s는 IN_PLAY 유지
+    assert resolve_pitch_view(IN_PLAY, 512.41, 517.92, 522.22) == NO_PLAY
+    assert resolve_pitch_view(IN_PLAY, 107.09, 108.31, 113.10) == NO_PLAY
+    assert resolve_pitch_view(IN_PLAY, 10.0, 12.0, 16.0) == NO_PLAY
+    assert resolve_pitch_view(IN_PLAY, 10.0, 12.0, 15.99) == IN_PLAY
+
+    # 3. 반례 가드: 와인드업 < 1.0s(초반 가짜 스윙) · 멀티피치(>10s) · 결측/비정상 시각
+    assert resolve_pitch_view(IN_PLAY, 542.28, 542.52, 546.53) == IN_PLAY
+    assert resolve_pitch_view(None, 10.0, 10.5, 14.0) is None
+    assert resolve_pitch_view(IN_PLAY, 10.0, 12.0, 20.5) == IN_PLAY
+    assert resolve_pitch_view(None, 10.0, 12.0, 20.5) is None
+    assert resolve_pitch_view(IN_PLAY, None, 12.0, 17.0) == IN_PLAY
+    assert resolve_pitch_view(None, float("nan"), 12.0, 17.0) is None
+    assert resolve_pitch_view(None, float("inf"), 12.0, 17.0) is None
+    assert resolve_pitch_view(None, float("-inf"), 12.0, 17.0) is None
+    assert resolve_pitch_view(None, 10**400, 12.0, 17.0) is None
+    assert resolve_pitch_view(IN_PLAY, True, 12.0, 17.0) == IN_PLAY  # type: ignore[arg-type]
+    assert resolve_pitch_view(IN_PLAY, 15.0, 12.0, 17.0) == IN_PLAY  # 역전 시각
+    assert resolve_pitch_view("unexpected", 10.0, 11.5, 14.5) == "unexpected"
+    assert resolve_pitch_view(NO_PLAY, 10.0, 11.5, 12.0) == NO_PLAY
+    # 부동소수점 정확 경계(lead=1.0, hold=3.0, shot=10.0)
+    assert resolve_pitch_view(None, 10.1, 11.1, 14.1) == NO_PLAY
+    assert resolve_pitch_view(IN_PLAY, 10.1, 11.1, 20.1) == NO_PLAY

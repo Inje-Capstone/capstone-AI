@@ -24,7 +24,7 @@ from typing import Optional
 
 from app.domain.balk_judge import BALK_WORDS, TYPE_LABELS, speech_type
 from app.domain.models import KIND_STATE, RelayEvent
-from app.domain.play_view import IN_PLAY, NO_PLAY, VIEW_UNKNOWN
+from app.domain.play_view import IN_PLAY, NO_PLAY, VIEW_UNKNOWN, resolve_pitch_view
 from app.domain.scorebug import (
     MAX_PITCH_COUNT,
     Reading,
@@ -2764,11 +2764,27 @@ def pose_cues(pose: dict) -> list[Cue]:
             kind = "swing" if s["swing"] else "no_swing"
             cues.append(Cue(float(s["t"]), kind, POSE_TAG + POSE_TEXT[kind]))
         if "t1" in s:  # 투구 화면이 끝난 때 — 못 가른 투구도 남겨 앞 공 화면을 대신 쓰지 않는다
-            view = s.get("view") if s.get("view") in (IN_PLAY, NO_PLAY) else VIEW_UNKNOWN
-            cues.append(Cue(float(s["t1"]), view, POSE_TAG + POSE_TEXT[view]))
-            cues.append(Cue(float(s["t"]), PITCH_SEEN, POSE_TAG + POSE_TEXT[PITCH_SEEN]))
-            if "t0" in s:
-                cues.append(Cue(float(s["t0"]), VIEW_START, POSE_TAG + POSE_TEXT[VIEW_START]))
+            t_pitch = float(s["t"])
+            t1 = float(s["t1"])
+            t0 = float(s["t0"]) if s.get("t0") is not None else None
+            has_view = "view" in s
+            raw_view = s.get("view") if s.get("view") in (IN_PLAY, NO_PLAY) else None
+            if has_view:
+                resolved = resolve_pitch_view(raw_view, t0, t_pitch, t1)
+            else:
+                # play_view 미실행 스윙("view" 키 부재)은 IN_PLAY 가능성을 열어 4.0s 기준만 적용
+                cand = resolve_pitch_view(IN_PLAY, t0, t_pitch, t1)
+                resolved = NO_PLAY if cand == NO_PLAY else None
+            view = resolved if resolved in (IN_PLAY, NO_PLAY) else VIEW_UNKNOWN
+            desc = (
+                "투구 화면 유지 — 공이 안 맞음"
+                if view == NO_PLAY and raw_view != NO_PLAY
+                else POSE_TEXT[view]
+            )
+            cues.append(Cue(t1, view, POSE_TAG + desc))
+            cues.append(Cue(t_pitch, PITCH_SEEN, POSE_TAG + POSE_TEXT[PITCH_SEEN]))
+            if t0 is not None:
+                cues.append(Cue(t0, VIEW_START, POSE_TAG + POSE_TEXT[VIEW_START]))
     return cues
 
 
