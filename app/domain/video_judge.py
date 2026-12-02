@@ -1801,6 +1801,7 @@ PITCH_CHANGE_SPIKE_JUMP = 30  # 단일 판독 급상승 스파이크 상한(뒷�
 PITCH_CHANGE_CONFIRM_GAP = 15  # min_repeat>=2 확인 시 새 투수 투구 수 허용 증가 폭
 PITCH_CHANGE_CONFIRM_SEC = 45.0  # min_repeat>=2 확인 창 상한(초 — 원거리 오독 결합 방지)
 SUB_DEDUP_SEC = 60.0  # 같은 수비 팀 투수 교체 중복 방지 창(초)
+MAX_VALID_INNING = 15  # 투구 수(109·21 등)를 이닝으로 오독한 비정상 이닝 차단 상한
 
 
 def _pitch_count_changes(
@@ -1809,15 +1810,30 @@ def _pitch_count_changes(
     """점수판 투구 수(pitch_count) 초기화·급감으로 투수 교체를 감지한다.
 
     원정 공격(top)은 홈 팀 투수, 홈 공격(bot)은 원정 팀 투수가 던지므로 반 이닝 종류별로
-    독립 추적한다. 안정 반 이닝의 시간 구간 밖 이닝 오독, 동일 시각 중복 판독,
-    1장 급상승 스파이크(10→21→11·12→92→13), 1장 급락 오독(68→0→69)을 모두 걸러낸다.
+    독립 추적한다. 안정 반 이닝 밖의 이닝 오독(109회·21회 등), 동일 시각 중복 판독,
+    1~2장 급상승 구속 스파이크(13→153→153→18), 1장 급락 오독(68→0→69)을 모두 걸러낸다.
     """
+    max_inning = max(MAX_VALID_INNING, max((s.inning for s in stable), default=0))
     raw = [r for r in sorted(readings, key=lambda x: x.t)
            if r.pitch_count is not None and 0 <= r.pitch_count <= MAX_PITCH_COUNT
-           and r.half in ("top", "bot") and r.inning >= 1]
+           and r.half in ("top", "bot") and 1 <= r.inning <= max_inning]
     by_half: dict[str, list[Reading]] = {}
     for half in ("top", "bot"):
-        cand = [r for r in raw if r.half == half]
+        st_half = [s for s in stable if s.half == half and 1 <= s.inning <= max_inning]
+        min_st = min((s.inning for s in st_half), default=1)
+        max_st = max((s.inning for s in st_half), default=max_inning)
+        max_st_t = max((s.t for s in st_half), default=-1e9)
+        cand = []
+        for r in raw:
+            if r.half != half:
+                continue
+            # 안정(stable) 이닝 범위 [min_st, max_st] 밖의 이닝 오독 제거
+            # (중간 이닝 누락은 [5, 7] 범위로 보존, 실시간 끝단 신규 이닝 +2 허용)
+            if st_half:
+                hi = max_st + 2 if r.t > max_st_t else max_st
+                if not (min_st <= r.inning <= hi):
+                    continue
+            cand.append(r)
         # 앞뒤 판독이 같은 이닝인데 가운데 1장만 다른 이닝이면(2회→5회 1장→2회) 이닝 오독으로 제거
         cleaned: list[Reading] = []
         for idx, r in enumerate(cand):
@@ -1836,6 +1852,8 @@ def _pitch_count_changes(
     found: list[Judgment] = []
     for half, seq in by_half.items():
         cur_max: Optional[int] = None
+        cur_max_t = -1e9
+        cur_max_inning: Optional[int] = None
         last_sub_t = -1e9
         last_sub_inning: Optional[int] = None
         for i, r in enumerate(seq):
@@ -1852,21 +1870,39 @@ def _pitch_count_changes(
                         for t in tail[:2]
                     )
                     if confirmed:
-                        cur_max = pc
+                        cur_max, cur_max_t, cur_max_inning = pc, r.t, r.inning
                 else:
-                    cur_max = pc
+                    cur_max, cur_max_t, cur_max_inning = pc, r.t, r.inning
                 continue
             if pc >= cur_max:
                 jump = pc - cur_max
+                # 구속(149~156 km/h) 1~2장 스파이크: 같은 이닝·단시간 +30 급등 뒤 원복 시 무시
+                # (이닝 점프나 중간 교체 리셋(t < cur_max) 이후는 스파이크로 보지 않는다)
+                near_prev = (
+                    r.inning == cur_max_inning or r.t - cur_max_t <= PITCH_CHANGE_CONFIRM_SEC
+                )
+                if jump >= PITCH_CHANGE_SPIKE_JUMP and near_prev:
+                    reverted = False
+                    for t in tail[:3]:
+                        if t.pitch_count is None:
+                            continue
+                        if t.pitch_count < cur_max:
+                            break
+                        if (t.inning <= r.inning + 1
+                                and t.pitch_count <= cur_max + PITCH_CHANGE_SPIKE_JUMP):
+                            reverted = True
+                            break
+                    if reverted:
+                        continue
                 # min_repeat>=2에서 DROP(5) 이상 상승은 다음 판독 뒷받침이 있어야 cur_max 갱신
                 # (10→21→11 · 교체 직후 0→12→1 단일 상승 스파이크 오탐 차단, 독립 리뷰)
                 need_confirm = (jump >= PITCH_CHANGE_DROP if min_repeat >= 2
                                 else jump > PITCH_CHANGE_SPIKE_JUMP)
                 if not need_confirm:
-                    cur_max = pc
+                    cur_max, cur_max_t, cur_max_inning = pc, r.t, r.inning
                 elif any(t.pitch_count is not None and t.pitch_count >= pc - 5
                          for t in tail[:2]):
-                    cur_max = pc
+                    cur_max, cur_max_t, cur_max_inning = pc, r.t, r.inning
                 continue
             # 감소 — 교체 후보 조건 확인
             if (cur_max < PITCH_CHANGE_MIN_PREV
@@ -1893,16 +1929,23 @@ def _pitch_count_changes(
                 if not ok:
                     continue
             else:
-                if (tail and tail[0].pitch_count is not None
-                        and tail[0].pitch_count >= cur_max - 2):
-                    continue
+                if tail and tail[0].pitch_count is not None:
+                    n0 = tail[0]
+                    assert n0.pitch_count is not None
+                    same_short = (
+                        n0.inning == r.inning and n0.t - r.t <= PITCH_CHANGE_CONFIRM_SEC
+                    )
+                    if n0.pitch_count >= cur_max - 2 or (
+                        same_short and n0.pitch_count > pc + PITCH_CHANGE_CONFIRM_GAP
+                    ):
+                        continue
             found.append(Judgment(
                 r.t, "sub", "pitcher", 0.75,
                 [f"[점수판] 투구 수 {cur_max}→{pc} ({r.t:.0f}s)"], None,
                 {"inning": r.inning, "half": half,
                  "pitch_count_before": cur_max, "pitch_count_after": pc},
             ))
-            cur_max = pc
+            cur_max, cur_max_t, cur_max_inning = pc, r.t, r.inning
             last_sub_t = r.t
             last_sub_inning = r.inning
     return sorted(found, key=lambda j: j.t)

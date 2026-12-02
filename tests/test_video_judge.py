@@ -3805,3 +3805,67 @@ def test_late_run_sac_fly_with_taekeop_and_window_bounds():
     )
     js_old = judge_checked(long_reads, [_view(55, "in_play"), Cue(5, "speech", "태그업 3루까지")])
     assert not any(j.code == "sac_fly" for j in js_old)
+
+
+def test_pitch_count_filters_bad_inning_and_speed_spikes():
+    """이닝 오독(109회·stable 밖)·2장 연속 구속 스파이크(153km/h)·1장 급락 급반등(42→8→30) 차단."""
+    def rp(t, inning, half="top", pc=None, outs=0):
+        return Reading(t, inning, half, 0, 0, outs, (False, False, False), 1, 0, pitch_count=pc)
+
+    # 1. 첫 판독 109회 오독 및 중간 4회 오독이 뒤 8·9회 실제 교체를 오염시키지 않는다
+    kbs_like = [
+        rp(466, 109, "top", 109),
+        rp(467, 8, "top", 109), rp(472, 8, "top", 114), rp(506, 8, "top", 117),
+        rp(520, 8, "top", 1), rp(528, 8, "top", 1),        # 교체 #1 (117→1)
+        rp(545, 4, "top", 4),                              # stable 밖 이닝 오독
+        rp(705, 9, "top", 18), rp(709, 9, "top", 19),
+        rp(714, 9, "top", 3), rp(722, 9, "top", 4),        # 교체 #2 (19→3)
+    ]
+    subs_kbs = [j for j in judge_checked(kbs_like, [], min_repeat=1) if j.kind == "sub"]
+    assert [(j.t, j.detail["inning"], j.detail["pitch_count_before"],
+             j.detail["pitch_count_after"]) for j in subs_kbs] == [
+        (520.0, 8, 117, 1),
+        (714.0, 9, 19, 3),
+    ]
+
+    # 2. MBC 2장 연속 구속 스파이크(13→153→153→18)와 1장 급락 급반등(42→8→30)은 교체 오탐 금지
+    mbc_like = [
+        rp(689, 5, "top", 81), rp(788, 6, "top", 4), rp(796, 6, "top", 12), rp(804, 6, "top", 13),
+        rp(810, 6, "top", 153), rp(812, 6, "top", 153),    # 구속 153 km/h 2장 연속 스파이크
+        rp(927, 7, "top", 18), rp(952, 7, "top", 20), rp(968, 7, "top", 42),
+        rp(982, 8, "top", 8), rp(990, 8, "top", 30),       # 1장 급락(8) 직후 +22 급반등(30) 오독
+        rp(993, 8, "top", 31),
+    ]
+    subs_mbc = [j for j in judge_checked(mbc_like, [], min_repeat=1) if j.kind == "sub"]
+    assert [(j.t, j.detail["inning"], j.detail["pitch_count_before"],
+             j.detail["pitch_count_after"]) for j in subs_mbc] == [
+        (788.0, 6, 81, 4),
+    ]
+
+    # 3. P0/P1 회귀 방지: 이닝 건너뛰기(6초 2구→7초 20구), 선발 점프(1초 10→5초 75→6초 11),
+    #    stable에서 중간 이닝 누락(5초 stable → 6초 누락 → 7초 stable) 모두 정상 감지 유지
+    skip_hl = [
+        rp(100, 5, "top", 80), rp(105, 5, "top", 82),
+        rp(200, 6, "top", 2), rp(320, 7, "top", 20), rp(330, 7, "top", 22),
+    ]
+    assert [j.t for j in judge_checked(skip_hl, [], min_repeat=1) if j.kind == "sub"] == [200.0]
+
+    starter_jump = [
+        rp(10, 1, "top", 10), rp(200, 5, "top", 75), rp(205, 5, "top", 78),
+        rp(300, 6, "top", 11), rp(305, 6, "top", 12),
+    ]
+    assert [j.t for j in judge_checked(starter_jump, [], min_repeat=1) if j.kind == "sub"] == [
+        300.0
+    ]
+
+    # min_repeat=2: 6회초 매 프레임 볼카운트 달라 stable 누락되어도 [5, 7] 구간으로 보존
+    def rpb(t, inning, balls, pc):
+        return Reading(t, inning, "top", balls, 0, 0, (False, False, False), 1, 0, pitch_count=pc)
+    mid_missing = [
+        rpb(10, 5, 0, 75), rpb(15, 5, 0, 76),
+        rpb(100, 6, 0, 0), rpb(105, 6, 1, 1), rpb(110, 6, 2, 2),
+        rpb(200, 7, 0, 18), rpb(205, 7, 0, 19),
+    ]
+    assert [j.t for j in judge_checked(mid_missing, [], min_repeat=2) if j.kind == "sub"] == [
+        100.0
+    ]
