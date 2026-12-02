@@ -39,7 +39,7 @@ def post_json(
             if exc.code not in _RETRYABLE:
                 raise VideoAnalyzerError(f"HTTP {exc.code}: {detail}") from exc
             last = exc
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
             last = exc
     raise VideoAnalyzerError(f"요청 실패: {url} ({last})")
 

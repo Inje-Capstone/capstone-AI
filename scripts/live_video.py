@@ -16,6 +16,7 @@ NVIDIA 무료 API는 약관상 운영에 못 쓴다. 시연·테스트용이고,
 """
 
 import argparse
+import http.client
 import json
 import os
 import subprocess
@@ -23,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -44,13 +46,13 @@ from analyze_video import build_analyzer, find_tool  # noqa: E402
 
 
 def segment_cmd(ffmpeg: str, source: str, out_dir: Path, seg_sec: float, height: int,
-                realtime: bool) -> list[str]:
+                realtime: bool, crf: int = 30) -> list[str]:
     """입력 → seg_%05d.mp4 조각. 녹화 파일이면 -re로 실제 속도(시연용 '가짜 실시간')."""
     return [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
         *(["-re"] if realtime else []), "-i", source,
         "-vf", f"scale=-2:{height}", "-c:a", "aac", "-b:a", "32k", "-ac", "1",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf),
         # 조각은 키프레임에서만 잘린다 — 키프레임을 조각 길이마다 강제해야 n번째 조각 = n×길이초
         "-force_key_frames", f"expr:gte(t,n_forced*{seg_sec})",
         "-f", "segment", "-segment_time", f"{seg_sec}", "-reset_timestamps", "1",
@@ -132,12 +134,20 @@ class ScorebugSegments:
     def analyze(self, clip: VideoClip) -> Any:
         from types import SimpleNamespace
 
-        from app.adapters.video.scorebug_reader import scan_marks
+        from app.adapters.video.scorebug_reader import FrameReadError, scan_marks
 
-        mid = clip.duration / 2
-        r = self.reader.read_frame(clip.path, mid)
+        t_read = clip.duration / 2
+        try:
+            r = self.reader.read_frame(clip.path, t_read)
+        except FrameReadError:
+            # 짧은 꼬리 조각(< duration/2)은 가운데 탐색이 EOF로 실패 — 0초로 1회 폴백
+            # (VLM HTTP 503 등 API 오류는 VideoAnalyzerError라 불필요한 중복 호출 없이 전파)
+            if t_read <= 0:
+                raise
+            t_read = 0.0
+            r = self.reader.read_frame(clip.path, t_read)
         if r:
-            r["t"] = round(clip.start + mid, 2)
+            r["t"] = round(clip.start + t_read, 2)
         # 가운데 한 장은 2~3초짜리 삼진 표시를 놓친다 — 조각을 화소로 훑는다(API 없음).
         # 훑기가 실패해도(조각을 못 엶) 판독·받아쓰기는 그대로 낸다
         try:
@@ -154,20 +164,31 @@ class ScorebugSegments:
     def _speech(self, clip: VideoClip) -> list[dict[str, Any]]:
         """홀수 번째 조각에서 앞 조각과 소리를 이어 10초 창으로 받아 적는다. 5초 조각만으로는
         문맥이 짧아 '투런 홈런'을 '트롯 후보'로 적었다(2026-11-07 실측). 요청도 절반이다."""
-        k = seg_index(clip.path)
-        prev = clip.path.with_name(f"seg_{k - 1:05d}{clip.path.suffix}")
-        if k % 2 == 0 or not prev.exists():
+        try:
+            k = seg_index(clip.path)
+            prev = clip.path.with_name(f"seg_{k - 1:05d}{clip.path.suffix}")
+            if k % 2 == 0 or not prev.exists():
+                return []
+            with tempfile.TemporaryDirectory() as tmp:
+                joined = Path(tmp) / "pair.m4a"
+                subprocess.run([self.transcriber.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                                "-i", str(prev), "-i", str(clip.path), "-filter_complex",
+                                "[0:a][1:a]concat=n=2:v=0:a=1[a]", "-map", "[a]", str(joined)],
+                               check=True, timeout=30)
+                start = clip.start - clip.duration
+                pieces = self.transcriber.transcribe(joined, clip.duration * 2, 0.0)
+            out: list[dict[str, Any]] = []
+            for s in pieces:
+                if s.get("error"):
+                    print(f"해설 받아쓰기 경고({clip.path.name}): {s['error']}", file=sys.stderr)
+                if s.get("text"):
+                    out.append({"t": round(start + float(s["t"]), 2), "text": s["text"]})
+            return out
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
+                VideoAnalyzerError, OSError, ValueError, IndexError, KeyError, TypeError) as exc:
+            # 무오디오·일시적 Whisper 오류로 이미 성공한 점수판 판독과 분석기를 잃지 않는다
+            print(f"해설 받아쓰기 실패({clip.path.name}): {exc}", file=sys.stderr)
             return []
-        with tempfile.TemporaryDirectory() as tmp:
-            joined = Path(tmp) / "pair.m4a"
-            subprocess.run([self.transcriber.ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-                            "-i", str(prev), "-i", str(clip.path), "-filter_complex",
-                            "[0:a][1:a]concat=n=2:v=0:a=1[a]", "-map", "[a]", str(joined)],
-                           check=True)
-            start = clip.start - clip.duration
-            pieces = self.transcriber.transcribe(joined, clip.duration * 2, 0.0)
-        return [{"t": round(start + float(s["t"]), 2), "text": s["text"]}
-                for s in pieces if s.get("text")]
 
 
 def analyze_segment(analyzer: Any, path: Path, start: float, length: float) -> dict[str, Any]:
@@ -185,7 +206,8 @@ def run(
     done: set = set()
     pending: dict[Future, Path] = {}
     sent = 0
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    pool = ThreadPoolExecutor(max_workers=workers)
+    try:
         while True:
             alive = producer is not None and producer.poll() is None
             for seg in ready_segments(out_dir, done, alive):
@@ -196,10 +218,22 @@ def run(
                 seg = pending.pop(fut)
                 try:
                     body = fut.result()
-                except VideoAnalyzerError as exc:
+                except (VideoAnalyzerError, subprocess.CalledProcessError, OSError) as exc:
                     log(f"{seg.name} 분석 실패: {exc}")
                     continue
-                res = server.post(f"/api/live/{game_id}/ingest", body)
+                try:
+                    res = server.post(f"/api/live/{game_id}/ingest", body)
+                except urllib.error.HTTPError as exc:
+                    # 4xx(408·429 제외)는 인증·종료·스키마 오류 — 즉시 중단하고 미실행 작업 취소
+                    if 400 <= exc.code < 500 and exc.code not in (408, 429):
+                        raise
+                    log(f"{seg.name} 전송 실패(HTTP {exc.code}): {exc}")
+                    exc.close()
+                    continue
+                except (urllib.error.URLError, http.client.HTTPException,
+                        json.JSONDecodeError, TimeoutError, OSError) as exc:
+                    log(f"{seg.name} 전송 실패: {exc}")
+                    continue
                 sent += 1
                 new = res.get("new_situations") or []
                 tail = f" | 새 상황: {', '.join(new)}" if new else ""
@@ -208,6 +242,9 @@ def run(
             if not alive and not pending and not ready_segments(out_dir, done, False):
                 break
             time.sleep(0.5)
+    finally:
+        # 치명 오류 탈출 시 대기 중 future를 즉시 취소하고 실행 중인 작업만 안전 정리
+        pool.shutdown(wait=True, cancel_futures=True)
     return sent
 
 
@@ -222,7 +259,8 @@ def main() -> int:
     parser.add_argument("--server", default="http://localhost:8000")
     parser.add_argument("--seg-sec", type=float, default=5.0)
     parser.add_argument("--workers", type=int, default=3)
-    parser.add_argument("--height", type=int, default=360)
+    parser.add_argument("--height", type=int, default=None,
+                        help="청크 세로 해상도 (기본: --scorebug-layout이면 1080, 그 외 360)")
     parser.add_argument("--no-realtime", action="store_true",
                         help="파일을 실제 속도가 아니라 최대 속도로")
     parser.add_argument("--naver-id", default=None,
@@ -239,7 +277,7 @@ def main() -> int:
     parser.add_argument("--ffmpeg", default=None)
     parser.add_argument("--scorebug-layout", type=Path, default=None,
                         help="VLM 영상 대신 조각마다 점수판 한 장만 읽는다(crop 있는 위치 파일). "
-                             "--height 720 이상 권장")
+                             "기본 1080p·crf 24 사용")
     parser.add_argument("--asr", action="store_true",
                         help="--scorebug-layout과 함께: 조각마다 해설을 Whisper로 받아 적는다")
     parser.add_argument("--read-prompt", choices=("v1", "v2", "v3"), default="v2",
@@ -269,10 +307,12 @@ def main() -> int:
         analyzer: Any = ScorebugSegments(build_reader(reader_args), transcriber)
     else:
         analyzer = build_analyzer(args)
+    height = args.height if args.height is not None else (1080 if args.scorebug_layout else 360)
+    crf = 24 if args.scorebug_layout else 30
     with tempfile.TemporaryDirectory() as tmp:
         out_dir = Path(tmp)
         producer = subprocess.Popen(segment_cmd(
-            ffmpeg, args.source, out_dir, args.seg_sec, args.height, not args.no_realtime))
+            ffmpeg, args.source, out_dir, args.seg_sec, height, not args.no_realtime, crf=crf))
         print(f"실시간 분석 시작: {args.game_id} ({args.seg_sec:.0f}초 조각, 동시 {args.workers})")
         poller = None
         if args.naver_id:
@@ -284,9 +324,17 @@ def main() -> int:
         finally:
             if producer.poll() is None:
                 producer.terminate()
+                try:
+                    producer.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    producer.kill()
+                    producer.wait(timeout=5)
             if poller is not None:
                 poller.stop.set()
-                poller.poll_once()  # 마지막 상태로 한 번 더
+                try:
+                    poller.poll_once()  # 마지막 상태로 한 번 더
+                except Exception as exc:  # noqa: BLE001 — 원래 예외를 덮지 않는다
+                    print(f"종료 데이터 갱신 실패: {exc}", file=sys.stderr)
     server.post(f"/api/live/{args.game_id}/end", {})
     print(f"종료: 조각 {sent}개 전송")
     return 0

@@ -32,6 +32,10 @@ from app.adapters.video.scorebug_layout import (
 )
 from app.domain.scorebug import parse_pitch_count
 
+
+class FrameReadError(VideoAnalyzerError):
+    """영상 특정 시각 프레임 추출 실패(짧은 꼬리 조각 EOF 등 — VLM API 오류와 구분)."""
+
 # 모서리 후보 (x, y, w, h — 화면 비율)
 CORNERS = {
     "top_left": (0.0, 0.0, 0.45, 0.32),
@@ -813,26 +817,29 @@ class ScorebugReader:
             raise VideoAnalyzerError("한 장 판독은 점수판 영역(crop)이 있는 위치 파일이 필요하다")
         try:
             frame = self._frame(video, t, vlm_filter(self.layout, crop, self.layout.scale))
-            r = normalize_reading(self._ask([frame], self.prompt, 256), t)
-            if r:
+        except (subprocess.CalledProcessError, OSError) as exc:
+            raise FrameReadError(f"점수판 프레임 추출 실패: {exc}") from exc
+        r = normalize_reading(self._ask([frame], self.prompt, 256), t)
+        if r:
+            try:
                 px = self._rgb(video, t)
-                if len(px) < RGB_W * RGB_H * 3:  # 조각 끝을 넘긴 시각(짧은 마지막 조각)
-                    raise VideoAnalyzerError(f"프레임을 못 읽음: {video} {t:.1f}s")
-                r["bases"], r["outs"] = decode(self.layout, rgb_sampler(px, RGB_W, RGB_H))
-                count = decode_count(self.layout, rgb_sampler(px, RGB_W, RGB_H))
-                if count:  # 점으로 그린 볼·스트라이크
-                    r["balls"], r["strikes"] = count
-                half = decode_half(self.layout, px, RGB_W, RGB_H)
-                if half:
-                    r["half"] = half
-                if not _board_whole(self.layout, px, reading=True):  # 전환·사라지는 중
-                    return None
-                mark = decode_mark(self.layout, px, RGB_W, RGB_H)
-                if mark:  # 주자·아웃 칸이 덮였다 — 상태 판독에서 빠지고 단서가 된다
-                    r["mark"] = mark
-            return r
-        except (subprocess.CalledProcessError, OSError) as exc:  # 출력 파일이 안 생김 등
-            raise VideoAnalyzerError(f"점수판 판독 실패: {exc}") from exc
+            except (subprocess.CalledProcessError, OSError) as exc:
+                raise FrameReadError(f"점수판 화소 추출 실패: {exc}") from exc
+            if len(px) < RGB_W * RGB_H * 3:  # 조각 끝을 넘긴 시각(짧은 마지막 조각)
+                raise FrameReadError(f"프레임을 못 읽음: {video} {t:.1f}s")
+            r["bases"], r["outs"] = decode(self.layout, rgb_sampler(px, RGB_W, RGB_H))
+            count = decode_count(self.layout, rgb_sampler(px, RGB_W, RGB_H))
+            if count:  # 점으로 그린 볼·스트라이크
+                r["balls"], r["strikes"] = count
+            half = decode_half(self.layout, px, RGB_W, RGB_H)
+            if half:
+                r["half"] = half
+            if not _board_whole(self.layout, px, reading=True):  # 전환·사라지는 중
+                return None
+            mark = decode_mark(self.layout, px, RGB_W, RGB_H)
+            if mark:  # 주자·아웃 칸이 덮였다 — 상태 판독에서 빠지고 단서가 된다
+                r["mark"] = mark
+        return r
 
     def find_in_layout(
         self, video: Path, duration: float, start: float = 0.0
