@@ -3728,3 +3728,80 @@ def test_pitch_count_inning_separation_in_highlights():
     assert [(j.t, j.detail["inning"], j.detail["check"]) for j in edge_subs] == [
         (510.0, 6, "confirmed"),
     ]
+
+
+def test_whisper_hbp_walk_summary_and_straight_walk_rules():
+    """Whisper 오타('못 맞는 볼'·'볼렌'·'골 4개') 및 사구 요약/무득점 밀어내기/0스트라이크 제한."""
+    # 1. '못 맞는 볼' → hbp, 단 '볼넷과 못 맞는 볼' 요약 문장은 볼넷 우선
+    hbp_reads = twice(R(0, outs=0, balls=0, strikes=1), R(10, outs=0, bases=(True, False, False)))
+    [j] = judge_checked(hbp_reads, [Cue(5, "speech", "최은성 선수의 못 맞는 볼 인정됐습니다")])
+    assert j.code == "hbp"
+    summary_reads = twice(R(0, outs=2, balls=1, strikes=1, bases=(False, False, True)),
+                          R(10, outs=2, bases=(True, False, True)))
+    [js] = judge_checked(
+        summary_reads,
+        [Cue(5, "speech", "또 하나의 볼넷. 계속해서 볼넷과 못 맞는 볼. 4, 4구가 많습니다")],
+    )
+    assert js.code == "walk"
+    # 무득점 전이(runs=0)에 다음 타석 '밀어내기 못 맞는 볼'은 사구·볼넷 모두로 적용하지 않는다
+    no_run = twice(R(0, outs=2, balls=1, strikes=1, bases=(True, True, False)),
+                   R(10, outs=2, bases=(True, True, True)))
+    [jn] = judge_checked(no_run, [Cue(12, "speech", "밀어내기 못 맞는 볼입니다")])
+    assert jn.code == "reach"
+    # 단, 같은 조각 안에 진짜 사구 + '밀어내기 위기'가 함께 있으면 진짜 사구를 살린다
+    [jh_real] = judge_checked(
+        no_run, [Cue(5, "speech", "몸에 맞는 공으로 만루! 이제 밀어내기 위기입니다")]
+    )
+    assert jh_real.code == "hbp"
+    # 요약 변형('볼넷 2개, 몸에 맞는 공', '볼넷과 몸을 맞는 공')도 앞선 볼넷을 사구로 덮지 않는다
+    for txt in ("볼넷 2개, 몸에 맞는 공 1개로 위기", "볼넷과 몸을 맞는 공이 이어집니다"):
+        [jv] = judge_checked(summary_reads, [Cue(5, "speech", txt)])
+        assert jv.code == "walk", txt
+
+    # 2. '볼렌' 및 0스트라이크 '골 4개'(스트레이트 볼넷) → inferred hbp에서도 walk로 정제
+    sw_reads = twice(R(0, outs=2, balls=2, strikes=0, bases=(True, True, False)),
+                     R(10, outs=2, bases=(True, True, True)))
+    [jw1] = judge_checked(sw_reads, [_view(7, "no_play"),
+                                     Cue(5, "speech", "골 4개 연거푸 들어오면서")])
+    assert jw1.code == "walk"
+    [jw2] = judge_checked(sw_reads, [_view(7, "no_play"),
+                                     Cue(5, "speech", "몸쪽 빠지면서 볼렌 무사 만루")])
+    assert jw2.code == "walk"
+    # 3-0 스트레이트 볼넷('골 4개') 직후 다음 타자 사구 연속 4사구 → 앞 타자 walk 보호
+    consec = twice(
+        R(0, outs=1, balls=3, strikes=0, bases=(False, False, False)),
+        R(10, outs=1, balls=0, strikes=0, bases=(True, False, False)),
+        R(20, outs=1, balls=0, strikes=0, bases=(True, True, False)),
+    )
+    c_js = judge_checked(consec, [
+        Cue(5, "speech", "골 4개 연거푸 들어옵니다"),
+        Cue(15, "speech", "몸에 맞는 공입니다"),
+    ])
+    assert [j.code for j in c_js] == ["walk", "hbp"]
+    # 2스트라이크 타석에서는 다음 타석 '골 4개'가 앞 타석 안타를 볼넷으로 오염시키지 않는다
+    hit_2s = twice(R(0, outs=1, balls=2, strikes=2, bases=(True, False, False)),
+                   R(10, outs=1, bases=(True, True, False)))
+    [jh] = judge_checked(hit_2s, [Cue(11, "speech", "골 4개가 연거푸 들어옵니다")])
+    assert jh.code == "reach"
+
+
+def test_late_run_sac_fly_with_taekeop_and_window_bounds():
+    """'택업' 인식 및 지연 득점 희생플라이 병합 — prev.t 앞뒤 _near 창 밖 말은 유입 금지."""
+    on3 = (False, False, True)
+    reads = twice(
+        R(0, inning=8, half="top", outs=1, balls=1, strikes=0, bases=on3, away=1, home=8),
+        R(10, inning=8, half="top", outs=2, balls=0, strikes=0, bases=on3, away=1, home=8),
+        R(32, inning=8, half="bot", outs=0, balls=0, strikes=0, away=2, home=8),
+    )
+    # _near(prev.t=10) 안(8s)의 '택업' 해설은 희생플라이로 병합·판정된다
+    cues = [_view(5, "in_play"), Cue(8, "speech", "3루 주자 김영웅이 택업 홈으로")]
+    js = judge_checked(reads, cues)
+    assert any(j.code == "sac_fly" for j in js)
+    # 55초 전 직전 타석 말이나 다음 반 이닝 시작 시점(32s) 말은 유입하지 않는다
+    long_reads = twice(
+        R(0, inning=8, half="top", outs=1, balls=1, strikes=0, bases=on3, away=1, home=8),
+        R(60, inning=8, half="top", outs=2, balls=0, strikes=0, bases=on3, away=1, home=8),
+        R(82, inning=8, half="bot", outs=0, balls=0, strikes=0, away=2, home=8),
+    )
+    js_old = judge_checked(long_reads, [_view(55, "in_play"), Cue(5, "speech", "태그업 3루까지")])
+    assert not any(j.code == "sac_fly" for j in js_old)
