@@ -349,9 +349,16 @@ def main() -> int:
         from app.adapters.video.scorebug_reader import VERSION as SCOREBUG_VERSION
 
         reader = build_reader(args)
+        read_crop = reader._read_crop()
+        pitch_tag = (
+            "-pc" + hashlib.sha1(repr(read_crop).encode("utf-8")).hexdigest()[:6]
+            if reader.layout and reader.layout.pitch_crop is not None
+            and read_crop == reader.layout.pitch_crop
+            else ""
+        )
         version = f"{SCOREBUG_VERSION}-every{args.read_every:g}" + (
             f"-{args.layout.stem}" if args.layout else "") + (
-            f"-{args.read_prompt}" if args.read_prompt in ("v2", "v3") else "") + (
+            f"-{args.read_prompt}" if args.read_prompt in ("v2", "v3") else "") + pitch_tag + (
             "-changes" if args.read_changes else "") + (
             "-note" + hashlib.sha1(reader.layout.prompt_note.encode("utf-8")).hexdigest()[:6]
             if reader.layout and reader.layout.prompt_note else "")

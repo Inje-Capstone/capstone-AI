@@ -136,10 +136,15 @@ def vlm_filter(layout: Optional[Layout], corner: Union[str, Region], scale: floa
         return vf
     x, y, w, h = region_of(corner)
     x0, y0, x1, y1 = layout.vlm_mask
-    rx, ry = (x0 - x) / w, (y0 - y) / h
-    rw, rh = (x1 - x0) / w, (y1 - y0) / h
+    rx0 = max(0.0, min(1.0, (x0 - x) / w))
+    ry0 = max(0.0, min(1.0, (y0 - y) / h))
+    rx1 = max(0.0, min(1.0, (x1 - x) / w))
+    ry1 = max(0.0, min(1.0, (y1 - y) / h))
+    rw, rh = rx1 - rx0, ry1 - ry0
+    if rw <= 0.0 or rh <= 0.0:
+        return vf
     color = "0x" + "".join(f"{round(c * 255):02X}" for c in layout.vlm_mask_rgb)
-    return (f"{vf},drawbox=x=iw*{rx:.4f}:y=ih*{ry:.4f}:w=iw*{rw:.4f}:h=ih*{rh:.4f}"
+    return (f"{vf},drawbox=x=iw*{rx0:.4f}:y=ih*{ry0:.4f}:w=iw*{rw:.4f}:h=ih*{rh:.4f}"
             f":color={color}:t=fill")
 
 
@@ -584,6 +589,7 @@ class ScorebugReader:
         self.api_key, self.model, self.max_reads, self.ffmpeg = api_key, model, max_reads, ffmpeg
         self.base_url = base_url.rstrip("/")
         self.every, self.layout = every, layout
+        self._wants_pitch_count = '"pitch_count"' in prompt
         self.prompt = prompt  # READ_PROMPT_V2: 회차는 ▲/▼ 옆 숫자만(타순·투구 수를 회차로 읽음)
         if layout is not None and layout.prompt_note:  # 이 점수판만의 안내를 덧붙인다
             self.prompt = f"{prompt} {layout.prompt_note}"
@@ -789,16 +795,24 @@ class ScorebugReader:
                 return float(i + 1)
         return float(first)
 
+    def _read_crop(self) -> Optional[Region]:
+        """VLM에 보낼 점수판 영역 — v3 투구 수 판독이고 pitch_crop이 있으면 투수 줄까지 포함한다."""
+        if self.layout is None:
+            return None
+        if self._wants_pitch_count and self.layout.pitch_crop is not None:
+            return self.layout.pitch_crop
+        return self.layout.crop
+
     def read_frame(self, video: Path, t: float) -> Optional[dict[str, Any]]:
         """한 장만 읽는다(실시간 조각) — 위치 파일의 영역(crop)으로 자르고, 주자·아웃·초말은 화소로.
 
         점수판이 안 보이면 None. 실시간은 조각마다 한 장(5초 조각이면 분당 12회 — 요청 한도 안).
         """
-        if self.layout is None or self.layout.crop is None:
+        crop = self._read_crop()
+        if self.layout is None or crop is None:
             raise VideoAnalyzerError("한 장 판독은 점수판 영역(crop)이 있는 위치 파일이 필요하다")
         try:
-            frame = self._frame(video, t,
-                                vlm_filter(self.layout, self.layout.crop, self.layout.scale))
+            frame = self._frame(video, t, vlm_filter(self.layout, crop, self.layout.scale))
             r = normalize_reading(self._ask([frame], self.prompt, 256), t)
             if r:
                 px = self._rgb(video, t)
@@ -824,13 +838,13 @@ class ScorebugReader:
         self, video: Path, duration: float, start: float = 0.0
     ) -> tuple[Optional[Region], float]:
         """위치 파일에 점수판 영역이 있으면 고를 필요 없이, 보이는 때(기준 화면)만 찾는다."""
-        assert self.layout is not None and self.layout.crop is not None
+        crop = self._read_crop()
+        assert self.layout is not None and crop is not None
         for part in REF_TRIES + REF_MORE:
             t = start + min(max(0.0, duration * part), max(0.0, duration - 0.5))
-            frame = self._frame(video, t,
-                                vlm_filter(self.layout, self.layout.crop, self.layout.scale))
+            frame = self._frame(video, t, vlm_filter(self.layout, crop, self.layout.scale))
             if normalize_reading(self._ask([frame], self.prompt, 256), t):
-                return self.layout.crop, t
+                return crop, t
         return None, 0.0
 
     def read(self, video: Path, duration: float, start: float = 0.0) -> dict[str, Any]:
@@ -839,7 +853,7 @@ class ScorebugReader:
         시각은 영상 시작 기준 초. 경기 영상은 VLM이 본 구간(--start·--end·--limit)만 읽는다.
         """
         try:
-            fixed = self.layout is not None and self.layout.crop is not None
+            fixed = self.layout is not None and self._read_crop() is not None
             corner: Union[str, Region, None]
             if fixed:
                 corner, t_ref = self.find_in_layout(video, duration, start)
@@ -848,7 +862,13 @@ class ScorebugReader:
             scale = self.layout.scale if fixed and self.layout else 3.0
             if corner is None:
                 return {"corner": None, "scoreboard": [], "requests": self.requests}
-            thumbs = self._thumbs(video, corner, start, duration)
+            # 썸네일(가시성·변화 검출)은 투수 줄 변동 영향을 피하려 고정 본체(layout.crop) 유지
+            thumb_corner: Union[str, Region] = (
+                self.layout.crop
+                if fixed and self.layout is not None and self.layout.crop is not None
+                else corner
+            )
+            thumbs = self._thumbs(video, thumb_corner, start, duration)
             if not thumbs:
                 return {"corner": "layout" if fixed else corner, "scoreboard": [],
                         "requests": self.requests}

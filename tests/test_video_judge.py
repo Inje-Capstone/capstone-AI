@@ -3651,3 +3651,80 @@ def test_pitch_count_reset_detects_pitching_change_per_defense_team():
     assert [(j.detail["half"], j.detail["check"]) for j in cross_subs] == [
         ("top", "video_only"), ("bot", "speech_only"),
     ]
+
+
+def test_pitch_count_inning_separation_in_highlights():
+    """하이라이트에서 60초 안에 이닝이 바뀌며 투수 교체가 연달아 나오면 이닝별로 독립 감지한다."""
+    def rp(t, inning, half="bot", pc=None, outs=0):
+        return Reading(t, inning, half, 0, 0, outs, (False, False, False), 1, 0, pitch_count=pc)
+
+    # 5회말(513s) 11→4 교체 후 42초 만인 6회말(555s) 11→3 교체 + 6회말 해설(550s)
+    reads = [
+        rp(485, 5, "bot", 10, outs=0),
+        rp(490, 5, "bot", 11, outs=0),
+        rp(513, 5, "bot", 4, outs=1),   # 5회말 투수 교체
+        rp(518, 5, "bot", 6, outs=1),   # 새 투수 연속 투구 (1장 급락 오독 아님)
+        rp(525, 5, "bot", 11, outs=2),  # 5회말 투구 수 누적
+        rp(548, 6, "bot", None, outs=0),  # 6회말 진입(해설 매칭용 안정 점수판)
+        rp(555, 6, "bot", 3, outs=0),   # 6회말 투수 교체 (513s와 42초 차이, 다른 이닝)
+    ]
+    cues = [Cue(550, "speech", "그리고 지금은 마운드 위에 황준서가 있습니다")]
+    subs = [j for j in judge_checked(reads, cues, min_repeat=1) if j.kind == "sub"]
+    assert [(j.t, j.detail["inning"], j.detail["half"], j.detail["check"]) for j in subs] == [
+        (513.0, 5, "bot", "video_only"),
+        (550.0, 6, "bot", "confirmed"),
+    ]
+    assert subs[1].detail["pitch_count_before"] == 11 and subs[1].detail["pitch_count_after"] == 3
+
+    # 같은 이닝 60초 안 중복 급감과 이닝 역행 오독(5회→4회)은 1건으로 억제 유지
+    same_inning = [
+        rp(485, 5, "bot", 18, outs=0),
+        rp(490, 5, "bot", 20, outs=0),
+        rp(510, 5, "bot", 3, outs=1),   # 1차 교체
+        rp(515, 5, "bot", 5, outs=1),   # 새 투수 연속 투구
+        rp(520, 5, "bot", 12, outs=1),
+        rp(525, 5, "bot", 14, outs=1),
+        rp(535, 5, "bot", 2, outs=2),   # 같은 5회말 25초 뒤 급감 → 쿨다운 차단
+        rp(538, 5, "bot", 3, outs=2),
+        rp(545, 4, "bot", 1, outs=2),   # 이닝 역행 오독(4회) → 차단
+        rp(548, 4, "bot", 2, outs=2),
+    ]
+    same_subs = [j for j in judge_checked(same_inning, [], min_repeat=1) if j.kind == "sub"]
+    assert [(j.t, j.detail["inning"]) for j in same_subs] == [(510.0, 5)]
+
+    # P0 회귀 방지: 해설 0건 + 5회말(513s) + 6회말(555s)은 둘 다 video_only여야 한다
+    no_asr = [j for j in judge_checked(reads, [], min_repeat=1) if j.kind == "sub"]
+    assert [(j.t, j.detail["inning"], j.detail["check"]) for j in no_asr] == [
+        (513.0, 5, "video_only"),
+        (555.0, 6, "video_only"),
+    ]
+    # 5회말 영상 교체(513s) + 6회말 해설 단독(550s, 6회말 영상 교체 없음) → video_only + speech_only
+    reads_only_5 = reads[:6]
+    split_subs = [j for j in judge_checked(reads_only_5, cues, min_repeat=1) if j.kind == "sub"]
+    assert [(j.t, j.detail["inning"], j.detail["check"]) for j in split_subs] == [
+        (513.0, 5, "video_only"),
+        (550.0, 6, "speech_only"),
+    ]
+
+    # P1 회귀 방지 1: V2(pitch_count 없음) 이닝 경계 해설 2건(15초 간격)은 기존처럼 1건 유지
+    v2_reads = [rp(500, 5, "bot", None), rp(522, 6, "bot", None)]
+    v2_cues = [
+        Cue(510, "speech", "투수 교체합니다"),
+        Cue(525, "speech", "투수 교체합니다"),
+    ]
+    v2_subs = [j for j in judge_checked(v2_reads, v2_cues, min_repeat=1) if j.kind == "sub"]
+    assert len(v2_subs) == 1 and v2_subs[0].detail["check"] == "speech_only"
+
+    # P1 회귀 방지 2: ASR 경계(510s→5회) + 6회말 점수판(535s) 단독 → 1건 confirmed(이닝 6 보정)
+    asr_edge_reads = [
+        rp(505, 5, "bot", 65, outs=2),
+        rp(515, 5, "bot", 67, outs=2),
+        rp(535, 6, "bot", 2, outs=0),
+        rp(540, 6, "bot", 4, outs=0),
+    ]
+    asr_edge_cues = [Cue(510, "speech", "투수 교체합니다")]
+    edge_subs = [j for j in judge_checked(asr_edge_reads, asr_edge_cues, min_repeat=1)
+                 if j.kind == "sub"]
+    assert [(j.t, j.detail["inning"], j.detail["check"]) for j in edge_subs] == [
+        (510.0, 6, "confirmed"),
+    ]

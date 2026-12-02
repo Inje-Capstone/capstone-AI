@@ -698,3 +698,110 @@ def test_synthesize_pixel_readings_p0_and_p1_regressions():
     readings, _cues, repeat = observe(snap)
     trs = transitions(stabilize(readings, min_repeat=repeat))
     assert any(tr.before.balls == 1 and tr.before.strikes == 2 for tr in trs)
+
+
+def test_layout_pitch_crop_used_only_for_v3(tmp_path):
+    """Layout.pitch_crop 검증 및 READ_PROMPT_V3에서만 확장 크롭 사용(v2는 기존 crop 불변)."""
+    import json
+
+    from app.adapters.video.scorebug_layout import Layout
+    from app.adapters.video.scorebug_reader import READ_PROMPT_V2, READ_PROMPT_V3, ScorebugReader
+
+    base = {
+        "name": "test_sb",
+        "crop": [0.05, 0.07, 0.16, 0.08],
+        "pitch_crop": [0.05, 0.07, 0.16, 0.12],
+        "scale": 2.0,
+        "prompt_note": "테스트 안내",
+        "bases": {"1": [0.2, 0.1], "2": [0.18, 0.09], "3": [0.16, 0.1]},
+        "outs": [[0.14, 0.13], [0.15, 0.13]],
+    }
+    p_ok = tmp_path / "ok.json"
+    p_ok.write_text(json.dumps(base), encoding="utf-8")
+    lay = Layout.load(p_ok)
+    assert lay.crop == (0.05, 0.07, 0.16, 0.08)
+    assert lay.pitch_crop == (0.05, 0.07, 0.16, 0.12)
+
+    # 잘못된 길이·0 이하 크기·화면 초과·None 원소·crop 없이 pitch_crop 단독 검증
+    for bad in ([0.05, 0.07, 0.16], [0.05, 0.07, 0.0, 0.12], [0.9, 0.07, 0.2, 0.12],
+                [0.05, None, 0.16, 0.12]):
+        p_bad = tmp_path / "bad.json"
+        p_bad.write_text(json.dumps({**base, "pitch_crop": bad}), encoding="utf-8")
+        with pytest.raises(ValueError):
+            Layout.load(p_bad)
+    p_no_crop = tmp_path / "no_crop.json"
+    p_no_crop.write_text(json.dumps({k: v for k, v in base.items() if k != "crop"}),
+                         encoding="utf-8")
+    with pytest.raises(ValueError):
+        Layout.load(p_no_crop)
+
+    r_v2 = ScorebugReader(api_key="k", base_url="http://x", model="m", layout=lay,
+                          prompt=READ_PROMPT_V2)
+    r_v3 = ScorebugReader(api_key="k", base_url="http://x", model="m", layout=lay,
+                          prompt=READ_PROMPT_V3)
+    r_custom = ScorebugReader(api_key="k", base_url="http://x", model="m", layout=lay,
+                              prompt=READ_PROMPT_V3 + " Extra instruction.")
+    assert r_v2._read_crop() == lay.crop
+    assert r_v3._read_crop() == lay.pitch_crop
+    assert r_custom._read_crop() == lay.pitch_crop
+    # prompt_note가 덧붙어 self.prompt != READ_PROMPT_V3여도 _wants_pitch_count 유지
+    assert r_v3.prompt != READ_PROMPT_V3 and r_v3._read_crop() == lay.pitch_crop
+
+    # pitch_crop이 없으면 v3에서도 기존 crop으로 폴백
+    p_no = tmp_path / "no_pitch.json"
+    no_pc = {k: v for k, v in base.items() if k != "pitch_crop"}
+    p_no.write_text(json.dumps(no_pc), encoding="utf-8")
+    lay_no = Layout.load(p_no)
+    assert ScorebugReader(
+        api_key="k", base_url="http://x", model="m", layout=lay_no, prompt=READ_PROMPT_V3
+    )._read_crop() == lay_no.crop
+
+    # find_in_layout과 read_frame이 v2는 crop, v3는 pitch_crop으로 vlm_filter 호출,
+    # read()의 _thumbs는 투수 줄 변동 영향을 피하려 고정 본체 crop 유지
+    seen_filters: list[str] = []
+    seen_thumbs: list[object] = []
+
+    def fake_frame(self, video, t, vf):
+        seen_filters.append(vf)
+        return b"jpg"
+
+    def fake_ask(self, frames, prompt, max_tokens):
+        return {
+            "visible": True, "inning": 5, "half": "bot", "balls": 1, "strikes": 2,
+            "outs": 1, "bases": [1], "away": 1, "home": 0, "pitch_count": 42,
+        }
+
+    def fake_rgb(self, video, t):
+        from app.adapters.video.scorebug_reader import RGB_H, RGB_W
+        return bytes(RGB_W * RGB_H * 3)
+
+    def fake_thumbs(self, video, corner, start, duration):
+        seen_thumbs.append(corner)
+        return []
+
+    r_v2._frame = fake_frame.__get__(r_v2, ScorebugReader)
+    r_v2._ask = fake_ask.__get__(r_v2, ScorebugReader)
+    r_v2._rgb = fake_rgb.__get__(r_v2, ScorebugReader)
+    r_v3._frame = fake_frame.__get__(r_v3, ScorebugReader)
+    r_v3._ask = fake_ask.__get__(r_v3, ScorebugReader)
+    r_v3._rgb = fake_rgb.__get__(r_v3, ScorebugReader)
+    r_v3._thumbs = fake_thumbs.__get__(r_v3, ScorebugReader)
+    c2, _ = r_v2.find_in_layout(tmp_path / "v.mp4", 60.0)
+    c3, _ = r_v3.find_in_layout(tmp_path / "v.mp4", 60.0)
+    assert c2 == lay.crop and "ih*0.08" in seen_filters[0]
+    assert c3 == lay.pitch_crop and "ih*0.12" in seen_filters[1]
+    seen_filters.clear()
+    r_v3.read_frame(tmp_path / "v.mp4", 10.0)
+    assert seen_filters and "ih*0.12" in seen_filters[0]
+    r_v3.read(tmp_path / "v.mp4", 60.0)
+    assert seen_thumbs == [lay.crop]
+
+    # vlm_filter: vlm_mask + pitch_crop 조합 정상 상대좌표 + 영역 밖 mask 생략(음수 drawbox 금지)
+    from app.adapters.video.scorebug_reader import vlm_filter
+    p_mask = tmp_path / "mask.json"
+    p_mask.write_text(json.dumps({**base, "vlm_mask": [0.13, 0.08, 0.17, 0.14]}), encoding="utf-8")
+    lay_mask = Layout.load(p_mask)
+    vf_in = vlm_filter(lay_mask, lay_mask.pitch_crop, 2.0)
+    assert "drawbox=x=iw*0.5000:y=ih*0.0833:w=iw*0.2500:h=ih*0.5000" in vf_in
+    vf_out = vlm_filter(lay_mask, (0.5, 0.5, 0.2, 0.2), 2.0)
+    assert "drawbox=" not in vf_out

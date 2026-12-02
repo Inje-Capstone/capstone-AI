@@ -9,6 +9,18 @@
 
 ---
 
+## 2026-12-02 (여덟째)
+
+**실영상 `--read-prompt v3` 투구 수 판독 투수 교체 실측 · 이닝별 분리 및 `pitch_crop` 지원** (`fix/pitch-count-inning-dedup-and-crop`). 11-30에 해설만으로는 2/4(4회말·6회말)만 잡히고 해설 없는 교체(5회말·6회초)를 놓쳤던 2025 PO 4차전(`d4gSvm9vebQ.mp4`) 앞 600초에 실제 NVIDIA VLM `READ_PROMPT_V3`를 실행해 전/후 실측 수치와 실전 결함을 검증·수정했다.
+- **v3 전용 확장 크롭(`Layout.pitch_crop`)**: 기존 `sbs_postseason_2025.json`의 `crop([0.05, 0.0704, 0.1688, 0.0852])`은 투수 줄(`P. 이름 ⚾ 투구수`) 위에서 잘려 있었으므로, `READ_PROMPT_V3` 판독(`"pitch_count"` 포함 프롬프트)에서만 투수 줄을 포함하는 `pitch_crop([0.05, 0.0704, 0.1688, 0.119])`을 VLM 전송(`read_frame`·`find_in_layout`·`_read_plan`)에 쓰도록 분리했다(v1·v2와 썸네일 가시성 검출 `_thumbs`는 기존 본체 `crop` 100% 불변). `Layout.load()`의 `crop`/`pitch_crop` 범위 검증, `vlm_filter()` 교집합 클램핑, `analyze_video.py` 캐시 키(`-pc<hash>`)를 함께 보강했다.
+- **하이라이트 이닝별 투수 교체 분리(`_pitch_count_changes`·`seen_change`·`_same_play`)**: 하이라이트는 이닝이 40초 만에 바뀔 수 있어 같은 수비 팀(`bot`)이라도 5회말(513s)과 6회말(555s)이 `SUB_DEDUP_SEC(60s)`에 묶여 6회말 교체가 탈락하던 문제를 고쳤다. `_pitch_count_changes()`는 같은 이닝 안에서만 쿨다운을 적용하고, `seen_change` 병합은 점수판↔점수판은 이닝 일치 필수, 비점수판↔비점수판은 ±1 이닝 허용(V2 회귀 0), 점수판↔해설 교차는 이닝 전환 직전/직후(`t_cue <= t_sb + SUB_LOOKAHEAD`) ±1 이닝 경계 오차만 허용하되 점수판 확정 이닝으로 보정한다. `_same_play()`에도 `inning` 일치 및 최근접 매치를 추가해 `judge_checked()`의 `check` 오분류를 차단했다.
+- **실영상 실측 (`d4gSvm9vebQ.mp4` 0~600초, NVIDIA VLM `READ_PROMPT_V3`, 94회 요청)**:
+  - 판독 품질: 실패 **0건**, 드랍 **0건**, VLM 86/86장 `pitch_count` 정상 판독(플레이 판정은 600초 내 완료 28칸 기준 v2와 100% 동일).
+  - 투수 교체 감지: **기존(v2, 해설만) 2/4 (50%)** (`320s 4bot speech_only`, `550s 6bot speech_only`) → **신규(v3, 투구 수+해설) 4/4 (100%)** (`320s 4bot confirmed 67→2`, `513s 5bot video_only 11→4`, `532s 6top video_only 80→4`, `550s 6bot confirmed 11→3`).
+- **검증**: 기존 v7 27세트(1,199칸) 4종 어블레이션 **회귀 0**(`full 1136/1199 헛12`, `no_asr 1044`, `no_pose 968`, `sb_only 889`), 독립 적대적 리뷰 P0 1건(`_same_play` 이닝 누락)·P1 5건·P2 4건 전부 반영, 테스트 **813개**, ruff clean.
+
+---
+
 ## 2026-12-02 (일곱째)
 
 **점수판 로컬 화소 보간(`synthesize_pixel_readings`) — VLM 추가 호출 0회로 8초 공백 해소** (`feat/scorebug-pixel-interpolation`) — 2주차 3번.

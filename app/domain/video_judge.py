@@ -1680,27 +1680,74 @@ def judge(
                            Judgment(c.t, "sub", "pitcher", 0.6, [_ev(c)], None, half)))
     # 시각순 병합 — 같은 시각이면 점수판(영상)을 먼저 둔다
     candidates.sort(key=lambda item: (item[0], item[1] != "scorebug"))
-    seen_change: list[tuple[str, float, set[str], Judgment]] = []
+    sb_subs = [
+        (t, half_key, sub.detail.get("inning"))
+        for t, src, half_key, sub in candidates if src == "scorebug"
+    ]
+
+    def _can_merge_sub(
+        t: float, src: str, half_key: str, inn: Optional[int],
+        item_t: float, item_srcs: set[str], dup: Judgment,
+    ) -> bool:
+        if abs(t - item_t) > SUB_DEDUP_SEC:
+            return False
+        dup_half = dup.detail.get("half") or ""
+        if half_key and dup_half and dup_half != half_key:
+            return False
+        dup_inn = dup.detail.get("inning")
+        if inn is None or dup_inn is None or inn == dup_inn:
+            return True
+        both_sb = src == "scorebug" and "scorebug" in item_srcs
+        if both_sb:
+            return False
+        neither_sb = src != "scorebug" and "scorebug" not in item_srcs
+        if neither_sb:
+            return abs(inn - dup_inn) <= 1
+        # 점수판 ↔ 해설/VLM 교차 경계: 이닝 전환 직전/직후 ±1 이닝 추정 오차만 허용
+        if abs(inn - dup_inn) > 1:
+            return False
+        t_sb, t_cue, cue_inn = (
+            (t, item_t, dup_inn) if src == "scorebug" else (item_t, t, inn)
+        )
+        # 앞 이닝 점수판 교체가 끝난 뒤(SUB_LOOKAHEAD 초과) 나온 다음 이닝 해설은 별개 교체
+        if t_cue > t_sb + SUB_LOOKAHEAD:
+            return False
+        # 해설 이닝과 정확히 일치하는 점수판 교체가 근처에 따로 있으면 그쪽에 양보
+        if any(
+            sb_inn == cue_inn and abs(sb_t - t_cue) <= SUB_DEDUP_SEC
+            and (not half_key or not sb_half or sb_half == half_key)
+            for sb_t, sb_half, sb_inn in sb_subs
+        ):
+            return False
+        return True
+
+    seen_change: list[tuple[float, set[str], Judgment]] = []
     for t, src, half_key, sub in candidates:
+        inning_key = sub.detail.get("inning")
         matches = [
             item for item in seen_change
-            if abs(t - item[1]) <= SUB_DEDUP_SEC
-            and (not half_key or not item[0] or item[0] == half_key)
+            if _can_merge_sub(t, src, half_key, inning_key, item[0], item[1], item[2])
         ]
         if matches:
-            _, _, srcs, dup = min(matches, key=lambda item: abs(t - item[1]))
+            _, srcs, dup = min(matches, key=lambda item: abs(t - item[0]))
+            for k in ("inning", "half"):
+                if k in sub.detail and k not in dup.detail:
+                    dup.detail[k] = sub.detail[k]
             # 서로 다른 채널(점수판 ↔ 해설/VLM) 교차 확인일 때만 근거·확신도 1회 보강
             if src not in srcs and ("scorebug" in srcs or src == "scorebug"):
                 srcs.add(src)
                 for ev_text in sub.evidence:
                     if ev_text not in dup.evidence:
                         dup.evidence.append(ev_text)
+                if src == "scorebug" and "inning" in sub.detail:
+                    # 점수판 확정 이닝이 해설 추정 이닝보다 정확하다
+                    dup.detail["inning"] = sub.detail["inning"]
                 for k in ("pitch_count_before", "pitch_count_after"):
                     if k in sub.detail and k not in dup.detail:
                         dup.detail[k] = sub.detail[k]
                 dup.confidence = min(1.0, max(dup.confidence, 0.75) + 0.2)
             continue
-        seen_change.append((half_key, t, {src}, sub))
+        seen_change.append((t, {src}, sub))
         out.append(sub)
     out += judge_calls(cues, stable)
     for j in out:
@@ -1752,6 +1799,7 @@ def _pitch_count_changes(
     for half, seq in by_half.items():
         cur_max: Optional[int] = None
         last_sub_t = -1e9
+        last_sub_inning: Optional[int] = None
         for i, r in enumerate(seq):
             pc = r.pitch_count
             assert pc is not None
@@ -1787,7 +1835,9 @@ def _pitch_count_changes(
                     or cur_max - pc < PITCH_CHANGE_DROP
                     or pc > PITCH_CHANGE_MAX_NEW):
                 continue
-            if r.t - last_sub_t <= SUB_DEDUP_SEC:
+            # 하이라이트는 이닝이 40초 만에 바뀔 수 있어 같은 이닝 안에서만 쿨다운 적용
+            # (이닝 역행 오독은 위 cleaned 필터에서 이미 제거됨)
+            if r.t - last_sub_t <= SUB_DEDUP_SEC and r.inning == last_sub_inning:
                 continue
             if min_repeat >= 2:
                 ok = False
@@ -1816,6 +1866,7 @@ def _pitch_count_changes(
             ))
             cur_max = pc
             last_sub_t = r.t
+            last_sub_inning = r.inning
     return sorted(found, key=lambda j: j.t)
 
 
@@ -2035,12 +2086,17 @@ def _same_play(j: Judgment, video: Sequence[Judgment]) -> Optional[Judgment]:
     if j.transition is not None:
         return next((v for v in video if v.transition is not None and v.t == j.t), None)
     jh = j.detail.get("half")
-    return next(
-        (v for v in video if v.transition is None and v.code == j.code
-         and abs(v.t - j.t) <= CALL_GAP
-         and (not jh or not v.detail.get("half") or v.detail.get("half") == jh)),
-        None,
-    )
+    ji = j.detail.get("inning")
+    matches = [
+        v for v in video
+        if v.transition is None and v.code == j.code
+        and abs(v.t - j.t) <= CALL_GAP
+        and (not jh or not v.detail.get("half") or v.detail.get("half") == jh)
+        and (ji is None or v.detail.get("inning") is None or v.detail.get("inning") == ji)
+    ]
+    if not matches:
+        return None
+    return min(matches, key=lambda v: abs(v.t - j.t))
 
 
 def _commentary_says(t: float, heard: Sequence[Cue], window: tuple[float, float],
