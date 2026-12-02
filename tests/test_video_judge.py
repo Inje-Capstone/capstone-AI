@@ -1304,6 +1304,122 @@ def test_two_outs_across_a_half_change_need_the_word_double_play():
     assert judge_transition(tr, []).code == "double_play"
 
 
+def test_half_change_two_outs_single_in_play_with_runner_on_first_is_double_play():
+    """1사 1루 포함 → 바로 다음 반 이닝 0사 빈 베이스·무득점에 단일 인플레이 타구면 병살이다."""
+    (tr,) = transitions(stabilize(twice(R(0, inning=3, half="top", outs=1,
+                                          bases=(True, False, False)),
+                                        R(20, inning=3, half="bot", outs=0))))
+    assert judge_transition(tr, [_view(8, "in_play")]).code == "double_play"
+    # 만루 1사 → 다음 반 이닝 무득점 0사 빈 베이스 + 단일 인플레이도 병살
+    (loaded,) = transitions(stabilize(twice(R(0, inning=3, half="top", outs=1,
+                                              bases=(True, True, True)),
+                                            R(20, inning=3, half="bot", outs=0))))
+    assert judge_transition(loaded, [_view(8, "in_play")]).code == "double_play"
+    # 반례 1: 1루가 비어 있음(1사 3루 단독) — 포스 병살이 아니므로 합쳐진 아웃 유지
+    (third_only,) = transitions(stabilize(twice(R(0, inning=3, half="top", outs=1,
+                                                  bases=(False, False, True)),
+                                                R(20, inning=3, half="bot", outs=0))))
+    assert judge_transition(third_only, [_view(8, "in_play")]).code == "out"
+    # 반례 2: 공이 안 맞은 화면(no_play)이거나 투구 화면이 둘 이상이면 합쳐진 아웃 유지
+    assert judge_transition(tr, [_view(8, "no_play")]).code == "out"
+    assert judge_transition(tr, [_view(8, "in_play"), _view(15, "in_play")]).code == "out"
+    # 반례 3: 단일 인플레이 뒤에 다른 투구 순간이 더 있으면 두 번째 타석이 섞인 것이다
+    assert judge_transition(tr, [_view(8, "in_play"), Cue(15, "pitch_seen")]).code == "out"
+    # 반례 4: 직전 상태 이전에 던져진 투구 화면(_thrown_before)은 이 전이의 타구가 아니다
+    assert judge_transition(tr, [Cue(-1, "pitch_seen"), _view(1, "in_play")]).code == "out"
+    # 반례 5: 반 이닝 건너뜀 · 새 반 이닝 이미 진행(아웃/주자) · 득점 있음은 병살로 보지 않는다
+    (skipped,) = transitions(stabilize(twice(R(0, inning=3, half="top", outs=1,
+                                               bases=(True, False, False)),
+                                             R(20, inning=4, half="top", outs=0))))
+    assert judge_transition(skipped, [_view(8, "in_play")]).code == "out"
+    (progressed,) = transitions(stabilize(twice(R(0, inning=3, half="top", outs=1,
+                                                  bases=(True, False, False)),
+                                                R(20, inning=3, half="bot", outs=1))))
+    assert judge_transition(progressed, [_view(8, "in_play")]).code == "out"
+    (new_runner,) = transitions(stabilize(twice(R(0, inning=3, half="top", outs=1,
+                                                  bases=(True, False, False)),
+                                                R(20, inning=3, half="bot", outs=0,
+                                                  bases=(True, False, False)))))
+    assert judge_transition(new_runner, [_view(8, "in_play")]).code == "out"
+    (scored,) = transitions(stabilize(twice(R(0, inning=3, half="top", outs=1,
+                                              bases=(True, False, False)),
+                                            R(20, inning=3, half="bot", outs=0, away=1))))
+    assert judge_transition(scored, [_view(8, "in_play")]).code == "out"
+    # 반례 6: 2사 견제사/도루실패·무득점 안타·선행 PITCH_SEEN·후속 VIEW_START·K마크·동일 시각 혼재
+    assert judge_transition(
+        tr, [_view(8, "in_play"), Cue(14, "pickoff_throw"), Cue(15, "speech", "1루 견제 아웃!")]
+    ).code == "out"
+    assert judge_transition(
+        tr, [_view(8, "in_play"), Cue(9, "speech", "우익수 앞 안타! 1사 1, 2루가 됩니다.")]
+    ).code == "out"
+    assert judge_transition(
+        tr, [Cue(4, "pitch_seen"), Cue(12, "pitch_seen"), _view(14, "in_play")]
+    ).code == "out"
+    assert judge_transition(
+        tr, [_view(8, "in_play"), Cue(15, "shot_start")]
+    ).code == "out"
+    assert judge_transition(
+        tr, [_view(8, "in_play"), Cue(15, "k_mark")]
+    ).code == "out"
+    assert judge_transition(
+        tr, [_view(8, "in_play"), _view(8, "no_play")]
+    ).code == "out"
+    # 반례 7: 같은 직전 상태가 파울 IN_PLAY 뒤 오래(BOARD_LAG_SEC 이상) 유지됐으면 병살이 아니다
+    reseen = twice(R(0, inning=3, half="top", outs=1, strikes=2, bases=(True, False, False)),
+                   R(14, inning=3, half="top", outs=1, strikes=2, bases=(True, False, False)),
+                   R(30, inning=3, half="bot", outs=0))
+    assert [j.code for j in judge(reseen, [Cue(7, "pitch_seen"), _view(8, "in_play")])] == ["out"]
+    # 반대로 병살 송구 직후 2초 동안 직전 점수판이 유지된 경우는 정상 병살이다
+    brief_lag = twice(R(0, inning=3, half="top", outs=1, strikes=2, bases=(True, False, False)),
+                      R(9, inning=3, half="top", outs=1, strikes=2, bases=(True, False, False)),
+                      R(30, inning=3, half="bot", outs=0))
+    assert [j.code for j in judge(brief_lag, [Cue(7, "pitch_seen"), _view(8, "in_play")])] == [
+        "double_play"
+    ]
+
+
+def test_double_play_commentary_phrases_and_false_positive_guards():
+    """더블아웃·한꺼번에 아웃카운트 2개 표현은 병살로 받고, 의도·회피·미완료 문맥은 배제한다."""
+    (tr,) = transitions(stabilize(twice(R(0, inning=1, half="bot", outs=1,
+                                          bases=(True, True, True)),
+                                        R(20, inning=2, half="top", outs=1))))
+    for line in (
+        "바운드를 선택해서 더블아웃을 만들어낸 겁니다.",
+        "유격수 더블 아웃으로 이닝 종료!",
+        "2루 맞고 강하게 1루까지. 한꺼번에 아웃파트 2개를 챙기고 있습니다.",
+        "아웃 카운트 두 개를 한 번에 엮어내고 있습니다.",
+    ):
+        assert judge_transition(tr, [Cue(8, "speech", line)]).code == "double_play", line
+    for non_dp in (
+        "우승까지 아웃 카운트 2개가 남아 있습니다.",
+        "아웃 카운트 2개를 노리는 수비 시프트입니다.",
+        "더블아웃을 노리는 수비 시프트입니다.",
+        "더블아웃을 면했습니다.",
+        "한꺼번에 아웃카운트 2개를 노려봅니다.",
+    ):
+        assert judge_transition(tr, [Cue(8, "speech", non_dp)]).code == "out", non_dp
+    # 2스트라이크 삼진 언급이 같이 있어도 명시적 더블아웃·더블플레이면 병살로 일관 판정
+    (two_s,) = transitions(stabilize(twice(R(0, inning=3, half="top", outs=1, strikes=2,
+                                             bases=(True, False, False)),
+                                           R(20, inning=3, half="bot", outs=0))))
+    assert judge_transition(
+        two_s, [Cue(8, "speech", "앞 타자 삼진에 이어 이번엔 더블아웃으로 이닝 종료!")]
+    ).code == "double_play"
+    # 의도·회피 멘트는 적시타 기각 및 judge_checked 대조 충돌을 일으키지 않는다
+    (rbi,) = transitions(stabilize(twice(R(0, inning=3, half="top", outs=1,
+                                           bases=(True, False, True)),
+                                         R(20, inning=3, half="bot", outs=0, away=1))))
+    assert judge_transition(
+        rbi, [_view(8, "in_play"), Cue(9, "speech", "더블아웃을 면하면서 좌전 적시타!")]
+    ).code == "reach"
+    k_reads = twice(R(0, inning=3, half="top", outs=1, strikes=2, bases=(True, False, False)),
+                    R(10, inning=3, half="top", outs=2, bases=(True, False, False)))
+    (checked,) = judge_checked(
+        k_reads, [_view(8, "no_play"), Cue(5, "speech", "수비진이 더블아웃을 노리는 위치입니다.")]
+    )
+    assert checked.code == "strikeout" and checked.detail["check"] != "conflict"
+
+
 def test_home_run_with_outs_in_the_same_transition_is_marked_merged():
     (tr,) = transitions(stabilize(twice(R(0, outs=1), R(10, inning=4, away=1))))
     j = judge_transition(tr, [Cue(6, "speech", "솔로포!")])
@@ -1329,6 +1445,94 @@ def test_a_walk_off_word_after_the_last_scoreboard_stops_the_game_end_out():
     reads = twice(R(0, inning=9, half="bot", outs=2, bases=(True, False, False), away=5, home=4))
     said = Cue(25, "speech", "끝내기 투런 홈런!")
     assert judge(reads, [_view(20, "in_play"), said], finished=True) == []
+
+
+def test_game_end_late_count_only_reading_and_one_out_double_play():
+    """9회 2사 마지막 공 직후 카운트만 바뀐 판독, 그리고 9회 1사 1루 병살 경기 종료를 잡는다."""
+    reads = twice(R(0, inning=9, half="bot", outs=2, away=5, home=2),
+                  R(8, inning=9, half="bot", outs=2, strikes=1, away=5, home=2))
+    js = judge(reads, [_view(5, "in_play")], finished=True)
+    assert [(j.code, j.t) for j in js] == [("out", 9.0)]
+    assert js[0].transition.before.t < js[0].transition.after.t
+    # 시간 역전 없음: 2-2→3-2 지연 카운트 + NO_PLAY는 삼진, IN_PLAY+앞 삼진 말은 아웃 유지
+    k_reads = twice(R(0, inning=9, half="bot", outs=2, balls=2, strikes=2, away=5, home=2),
+                    R(12, inning=9, half="bot", outs=2, balls=3, strikes=2, away=5, home=2))
+    assert [j.code for j in judge(k_reads, [_view(8, "in_play"),
+                                            Cue(4, "speech", "앞 타자 삼진")],
+                                  finished=True)] == ["out"]
+    # 반례: 볼만 올라간(0-0→1-0) NO_PLAY 뒤 끊김 · 끝내기 홈런 언급은 경기 끝 아웃이 아니다
+    ball_only = twice(R(0, inning=9, half="bot", outs=2, away=5, home=2),
+                      R(8, inning=9, half="bot", outs=2, balls=1, away=5, home=2))
+    assert judge(ball_only, [_view(5, "no_play")], finished=True) == []
+    assert judge(reads, [_view(5, "in_play"), Cue(7, "speech", "끝내기 홈런!")],
+                 finished=True) == []
+    # 반례: 앞 전이가 1사→2사(is_count_only 아님)면 last.t 앞 투구는 2아웃 투구라 경기 끝이 아니다
+    prev_out = twice(R(0, inning=9, half="bot", outs=1, away=5, home=2),
+                     R(8, inning=9, half="bot", outs=2, away=5, home=2))
+    assert len(judge(prev_out, [_view(5, "in_play")], finished=True)) == 1
+    # 9회초 1사 1루 포함 홈 리드 + 단일 IN_PLAY + 경기 종료/병살 해설 → 병살 경기 종료
+    dp_reads = twice(R(0, inning=9, half="top", outs=1, bases=(True, True, False), away=3, home=7))
+    dp_cues = [_view(5, "in_play"), Cue(7, "speech", "더블플레이 경기 종료!")]
+    assert [j.code for j in judge(dp_reads, dp_cues, finished=True)] == ["double_play"]
+    # 반례: 해설 없음 · 1루 비어 있음 · 후속 K/투구 존재 · 9회말 역전 적시타 · 일반 멘트 · 앞 투구
+    assert judge(dp_reads, [_view(5, "in_play")], finished=True) == []
+    no_first = twice(R(0, inning=9, half="top", outs=1, bases=(False, True, False), away=3, home=7))
+    assert judge(no_first, dp_cues, finished=True) == []
+    assert judge(dp_reads, [_view(5, "in_play"), Cue(14, "pitch_seen"), Cue(15, "k_mark"),
+                            Cue(16, "speech", "삼진! 경기 종료!")], finished=True) == []
+    walkoff_bot = twice(R(0, inning=9, half="bot", outs=1, bases=(True, True, False),
+                          away=3, home=2))
+    assert judge(walkoff_bot, [_view(5, "in_play"),
+                               Cue(10, "speech", "좌중간 적시 2루타! 경기가 끝납니다!")],
+                 finished=True) == []
+    assert judge(dp_reads, [_view(5, "in_play"),
+                            Cue(10, "speech", "무안타에 마침표를 찍는 안타!")],
+                 finished=True) == []
+    assert judge(dp_reads, [Cue(-1, "pitch_seen"), _view(1, "in_play"),
+                            Cue(10, "speech", "경기 종료!")], finished=True) == []
+
+
+def test_half_change_three_outs_without_pitches_skips_edit_jump_false_positive():
+    """관절 단서가 있는 영상에서 무투구 0사→다음 이닝 0~1사 빈 베이스 점프는 가짜 아웃을 안 낸다."""
+    (tr,) = transitions(stabilize(twice(R(10, inning=1, half="top", outs=0),
+                                        R(20, inning=2, half="top", outs=0))))
+    other_pose = [Cue(2, "in_play")]
+    assert judge_transition(tr, other_pose) is None
+    # 새 반 이닝 직전(VIEW_GAP 안) 첫 투구 시작은 앞 이닝 투구가 아니므로 여전히 점프로 건너뛴다
+    assert judge_transition(tr, other_pose + [Cue(19.5, "shot_start")]) is None
+    # 반례: no_pose · 구간 내 투구/K마크 · 삼중살 해설 · 2사 점프 · 새 이닝 주자 출루
+    assert judge_transition(tr, []).code == "out"
+    assert judge_transition(tr, other_pose + [_view(15, "in_play")]).code == "out"
+    assert judge_transition(tr, other_pose + [Cue(15, "k_mark")]).code == "out"
+    assert judge_transition(tr, other_pose + [Cue(15, "speech", "삼중살!")]).code == "triple_play"
+    (two_out,) = transitions(stabilize(twice(R(10, inning=2, half="top", outs=0),
+                                             R(30, inning=2, half="bot", outs=2))))
+    assert judge_transition(two_out, other_pose).code == "out"
+    (with_runner,) = transitions(stabilize(twice(R(10, inning=1, half="top", outs=0),
+                                                 R(20, inning=1, half="bot", outs=0,
+                                                   bases=(True, False, False)))))
+    assert judge_transition(with_runner, other_pose).code == "out"
+
+
+def test_in_progress_view_ignores_completed_earlier_foul_pitch():
+    """과거 파울(seen보다 BOARD_LAG_SEC 이전 종료)은 넘기고 지연 재판독 안의 결정구는 보존한다."""
+    reads = twice(R(0, balls=3, strikes=2, bases=(True, True, True), away=1, home=4),
+                  R(20, balls=3, strikes=2, bases=(True, True, True), away=1, home=4),
+                  R(28, balls=0, strikes=0, bases=(True, True, True), away=1, home=5))
+    cues = [
+        Cue(8, "pitch_seen"), _view(8.5, "no_play"),
+        Cue(22, "shot_start"), Cue(28.2, "pitch_seen"), _view(29.0, "no_play"),
+    ]
+    (j,) = judge(reads, cues)
+    assert j.code == "walk" and j.detail.get("pitch_t") == 29.0
+    # 반례: 결정구 직후 지연 재판독(seen - view.t <= BOARD_LAG_SEC)은 다음 타자 화면을 탈취 안 함
+    lag_reads = twice(R(0, balls=3, strikes=2), R(12, balls=3, strikes=2), R(15, outs=1))
+    lag_cues = [
+        Cue(8, "pitch_seen"), _view(10, "no_play"),
+        Cue(13, "shot_start"), Cue(16, "pitch_seen"), _view(17, "in_play"),
+    ]
+    (k,) = judge(lag_reads, lag_cues)
+    assert k.code == "strikeout" and "pitch_t" not in k.detail
 
 
 def test_an_out_and_a_late_run_from_third_are_one_sacrifice_fly():
@@ -2124,6 +2328,54 @@ def test_hit_by_pitch_with_two_strikes_needs_a_walk_to_be_impossible():
     assert one(before, after, comebacker).code == "reach"
     assert one(before, after, _pitch(3, 5) + [Cue(4, "speech", "타이밍 등에 맞춰 나옵니다")]
                ).code == "reach"
+
+
+def test_two_ball_two_unbatted_pitches_to_first_is_walk():
+    """2-2에서 공이 안 맞은 투구가 둘(볼 넷 충족)이고 스윙·사구 말이 없으면 볼넷이다."""
+    before, after = R(0, outs=1, balls=2, strikes=2), R(20, outs=1, bases=(True, False, False))
+    two_pitches = _pitch(3, 5) + _pitch(10, 14)
+    j = one(before, after, two_pitches)
+    assert j.code == "walk" and j.confidence < 0.8
+    # 반례: 구간 내 IN_PLAY · 앞/뒤 투구 스윙 · 투구 1개 · 리플레이 pitch_seen · 비포스 진루
+    assert one(before, after, [_view(5, "in_play")] + _pitch(10, 14)).code == "reach"
+    assert one(before, after, two_pitches + [Cue(3, "swing", "[관절] 앞 공 파울")]).code == "reach"
+    assert one(before, after, two_pitches + [Cue(10, "swing", "[관절] 스윙")]).code == "reach"
+    assert one(before, after, _pitch(10, 14)).code == "reach"
+    assert one(before, after, _pitch(5, 7) + [Cue(12, "pitch_seen")]).code == "reach"
+    non_forced = R(20, outs=1, bases=(True, False, True))
+    assert one(R(0, outs=1, balls=2, strikes=2, bases=(True, False, False)),
+               non_forced, two_pitches).code == "reach"
+    # 반례: before_seen 이전 파울 투구는 4볼 투구 수에 합산하지 않는다
+    reseen = twice(R(0, outs=1, balls=2, strikes=2), R(10, outs=1, balls=2, strikes=2),
+                   R(20, outs=1, bases=(True, False, False)))
+    assert [x.code for x in judge(reseen, _pitch(4, 6) + _pitch(14, 16))] == ["reach"]
+    # judge_checked에서도 '팔에 맞았습니다' 보류·'몸에 맞는 공' 사구 정제가 무력화되지 않는다
+    reads = twice(before, after)
+    (body_checked,) = judge_checked(reads, two_pitches + [Cue(8, "speech", "팔에 맞았습니다")])
+    assert body_checked.code == "reach"
+    (hbp_checked,) = judge_checked(reads, two_pitches + [Cue(8, "speech", "몸에 맞는 공입니다")])
+    assert hbp_checked.code == "hbp" and hbp_checked.detail["check"] == "refined"
+    (hbp_ev,) = [e for e in to_relay_events([hbp_checked]) if e.kind == "result"]
+    assert hbp_ev.detail["result"] == "hbp"
+
+
+def test_walk_asr_variants_refine_inferred_hbp_without_conflict():
+    """볼넷 받아쓰기 변형은 카운트 누락 추정 사구를 충돌 없이 볼넷 카드로 정제한다."""
+    early = R(0, outs=1, balls=0, strikes=1, bases=(False, False, True))
+    walked = R(10, outs=1, bases=(True, False, True))
+    reads = twice(early, walked)
+    for line in ("낮게 빠지면서 스트레이트 몰래", "바깥쪽 콜렉시입니다"):
+        (checked,) = judge_checked(reads, _pitch(4, 6) + [Cue(3, "speech", line)])
+        assert checked.code == "walk" and checked.detail["check"] == "refined", line
+        (ev,) = [e for e in to_relay_events([checked]) if e.kind == "result"]
+        assert ev.detail["result"] == "walk", line
+    assert one(R(0, balls=3, strikes=2), R(10, strikes=1, bases=(True, False, False)),
+               [Cue(4, "swing"), Cue(3, "speech", "-골레시.")]).code == "walk"
+    # 신체 부위 추가(발가락·손가락)는 2스트라이크 no_play 사구에서만 작동하고 가정문은 배제
+    two_s = R(0, outs=1, balls=2, strikes=2)
+    first = R(20, outs=1, bases=(True, False, False))
+    assert one(two_s, first, _pitch(3, 5) + [Cue(4, "speech", "발가락에 맞았어요")]).code == "hbp"
+    assert one(two_s, first, [Cue(4, "speech", "발가락에 맞으면 아파요")]).code == "reach"
 
 
 def test_swing_with_two_strikes_merged_with_an_unseen_out_is_a_strikeout():
@@ -3283,3 +3535,196 @@ def test_pitcher_change_said_in_commentary():
             Cue(2, "speech", "두 달여 만에 마운드에 올라와 있는 후라도"),
             Cue(40, "speech", "김서현이 마운드에 올라왔습니다")]
     assert [j.t for j in judge_checked(reads, cues) if j.kind == "sub"] == [40]
+
+
+def test_pitch_count_reset_detects_pitching_change_per_defense_team():
+    """점수판 투구 수 초기화·급감으로 해설 없이도 투수 교체를 잡되, 공수 교대와 오독은 거른다."""
+    def rp(t, inning=5, half="top", pc=None, outs=0, balls=0, strikes=0):
+        return Reading(t, inning, half, balls, strikes, outs, (False, False, False), 2, 1,
+                       pitch_count=pc)
+
+    # 1. 이닝 도중/새 이닝 교체 + 같은 팀 다중 교체(82→0→18→0→1), 공수 교대(top 15→bot 0)는 아님
+    reads = [
+        rp(0, 1, "top", 14), rp(5, 1, "top", 15),
+        rp(10, 1, "bot", 0), rp(15, 1, "bot", 1),  # 원정 투수 첫 등판 — 공수 교대일 뿐 교체 아님
+        rp(100, 5, "top", 80), rp(105, 5, "top", 82),
+        rp(120, 5, "top", 0), rp(125, 5, "top", 1),  # 홈 팀 첫 번째 투수 교체
+        rp(200, 6, "top", 17), rp(205, 6, "top", 18),
+        rp(260, 7, "top", 0), rp(265, 7, "top", 2),  # 홈 팀 두 번째 투수 교체
+    ]
+    subs = [j for j in judge_checked(reads, []) if j.kind == "sub"]
+    assert [(j.t, j.detail["inning"], j.detail["half"], j.detail["pitch_count_before"],
+             j.detail["pitch_count_after"], j.detail["check"]) for j in subs] == [
+        (120.0, 5, "top", 82, 0, "video_only"),
+        (260.0, 7, "top", 18, 0, "video_only"),
+    ]
+    events = [e for e in to_relay_events(subs) if e.kind == "sub"]
+    assert len(events) == 2 and all(e.detail["sub_type"] == "pitcher" for e in events)
+
+    # 2. 60초 안에 홈·원정 양 팀이 각각 교체되면 수비 팀이 달라 둘 다 잡는다
+    both = [
+        rp(100, 6, "top", 70), rp(105, 6, "top", 72),
+        rp(120, 6, "top", 0), rp(125, 6, "top", 1),
+        rp(130, 6, "bot", 85), rp(135, 6, "bot", 86),
+        rp(150, 6, "bot", 0), rp(155, 6, "bot", 1),
+    ]
+    both_subs = [j for j in judge(both, []) if j.kind == "sub"]
+    assert [(j.t, j.detail["half"]) for j in both_subs] == [(120.0, "top"), (150.0, "bot")]
+
+    # 3. 1장 급락·급상승(+5..+30 포함)·초반 소폭 오독·동일 시각 중복·원거리 오독은 모두 무시
+    noisy = [
+        rp(0, 1, "top", 2), rp(5, 1, "top", 3), rp(10, 1, "top", 0), rp(15, 1, "top", 4),
+        rp(30, 1, "top", 10), rp(35, 1, "top", 10), rp(40, 1, "top", 21),
+        rp(45, 1, "top", 11), rp(50, 1, "top", 12), rp(60, 2, "top", 92),
+        rp(65, 2, "top", 13), rp(70, 2, "top", 14),
+        rp(150, 5, "top", 67), rp(155, 5, "top", 68), rp(160, 5, "top", 0),
+        rp(160, 5, "top", 0), rp(165, 5, "top", 69), rp(170, 5, "top", 70),
+    ]
+    assert [j for j in judge(noisy, []) if j.kind == "sub"] == []
+    # 교체 직후 단일 상승 스파이크(0→12→1→2)는 두 번째 교체로 중복 오탐하지 않는다
+    after_spike = [
+        rp(100, 5, "top", 78), rp(105, 5, "top", 80), rp(120, 5, "top", 0),
+        rp(125, 5, "top", 12), rp(130, 5, "top", 1), rp(135, 5, "top", 2),
+    ]
+    assert [j.t for j in judge(after_spike, []) if j.kind == "sub"] == [120.0]
+    # 2회초 중간 1장짜리 5회초 오독이 있어도 후반 실제 5회초 때문에 2회초 교체가 증발하지 않는다
+    inning_glitch = [
+        rp(0, 2, "top", 20), rp(5, 2, "top", 22), rp(10, 5, "top", 23),
+        rp(15, 2, "top", 25), rp(20, 2, "top", 26), rp(30, 2, "top", 0), rp(35, 2, "top", 1),
+        rp(500, 5, "top", 50, outs=1), rp(505, 5, "top", 52, outs=1),
+    ]
+    assert [j.t for j in judge(inning_glitch, []) if j.kind == "sub"] == [30.0]
+
+    # 4. 실시간(min_repeat=2): 1장만 0으로 들어왔을 때는 보류, 2번째 판독이 들어오면 확정
+    one_shot = [rp(100, 5, "top", 70), rp(105, 5, "top", 72), rp(120, 5, "top", 0)]
+    assert [j for j in judge(one_shot, [], min_repeat=2) if j.kind == "sub"] == []
+    assert [j.t for j in judge(one_shot, [], min_repeat=1) if j.kind == "sub"] == [120.0]
+
+    # 5. 점수판 투구 수 + 해설 동시 감지 시 중복 없이 1건으로 합쳐지고 CHECK_CONFIRMED가 된다
+    #    해설이 먼저 오면 해설 시각을 유지해 실시간(LiveGame) SSE 중복 발송·id 흔들림을 막는다
+    snap = {
+        "scoreboard": [
+            {"t": 0, "inning": 5, "half": "top", "balls": 0, "strikes": 0, "outs": 0,
+             "bases": [], "away": 1, "home": 2, "pitch_count": 78},
+            {"t": 2, "inning": 5, "half": "top", "balls": 0, "strikes": 0, "outs": 0,
+             "bases": [], "away": 1, "home": 2, "pitch_count": 78},
+            {"t": 5, "inning": 5, "half": "top", "balls": 0, "strikes": 0, "outs": 1,
+             "bases": [], "away": 1, "home": 2, "pitch_count": 80},
+            {"t": 10, "inning": 5, "half": "top", "balls": 0, "strikes": 0, "outs": 1,
+             "bases": [], "away": 1, "home": 2, "pitch_count": 80},
+            {"t": 30, "inning": 5, "half": "top", "balls": 0, "strikes": 0, "outs": 1,
+             "bases": [], "away": 1, "home": 2, "pitch_count": 0},
+            {"t": 35, "inning": 5, "half": "top", "balls": 1, "strikes": 0, "outs": 1,
+             "bases": [], "away": 1, "home": 2, "pitch_count": 1},
+        ],
+        "events": [],
+        "speech": [{"t": 25, "text": "김서현이 마운드에 올라왔습니다"},
+                   {"t": 32, "text": "김서현이 마운드에 올라왔습니다"}],
+    }
+    s_reads, s_cues = from_snapshot(snap)
+    checked = [j for j in judge_checked(s_reads, s_cues) if j.kind == "sub"]
+    assert len(checked) == 1
+    assert (checked[0].t, checked[0].detail["check"]) == (25.0, "confirmed")
+    assert len(checked[0].evidence) == 2 and checked[0].confidence >= 0.9
+    # 실시간 순차 ingest 시에도 해설 기반 vs250이 유지되어 투수 교체 카드가 1회만 발송된다
+    from app.domain.models import GameMeta
+    from app.services.live_service import LiveGame
+    lg = LiveGame(GameMeta(id="L_PC", date="", stadium="", away_team="한화", home_team="LG"))
+    emitted = []
+    emitted += lg.ingest({"scoreboard": snap["scoreboard"][:4], "events": [], "speech": []})
+    emitted += lg.ingest({"scoreboard": snap["scoreboard"][4:5], "events": [],
+                          "speech": snap["speech"][:1]})
+    emitted += lg.ingest({"scoreboard": [{"t": 33, "inning": 5, "half": "top", "balls": 0,
+                                          "strikes": 0, "outs": 1, "bases": [], "away": 1,
+                                          "home": 2}], "events": [], "speech": []})
+    emitted += lg.ingest({"scoreboard": snap["scoreboard"][5:] + [
+        {"t": 45, "inning": 5, "half": "top", "balls": 1, "strikes": 1, "outs": 1,
+         "bases": [], "away": 1, "home": 2, "pitch_count": 2}], "events": [], "speech": []})
+    assert [s.rule_id for s in emitted].count("pitching_change") == 1
+    # 다른 수비 팀(top vs bot) 60초 내 교체는 judge_checked에서 서로 잘못 매칭되지 않는다
+    cross = [
+        rp(100, 6, "top", 70), rp(105, 6, "top", 72), rp(120, 6, "top", 0), rp(125, 6, "top", 1),
+        rp(130, 6, "bot", None), rp(135, 6, "bot", None),
+    ]
+    cross_subs = [j for j in judge_checked(cross, [Cue(150, "speech", "투수 교체합니다")])
+                  if j.kind == "sub"]
+    assert [(j.detail["half"], j.detail["check"]) for j in cross_subs] == [
+        ("top", "video_only"), ("bot", "speech_only"),
+    ]
+
+
+def test_pitch_count_inning_separation_in_highlights():
+    """하이라이트에서 60초 안에 이닝이 바뀌며 투수 교체가 연달아 나오면 이닝별로 독립 감지한다."""
+    def rp(t, inning, half="bot", pc=None, outs=0):
+        return Reading(t, inning, half, 0, 0, outs, (False, False, False), 1, 0, pitch_count=pc)
+
+    # 5회말(513s) 11→4 교체 후 42초 만인 6회말(555s) 11→3 교체 + 6회말 해설(550s)
+    reads = [
+        rp(485, 5, "bot", 10, outs=0),
+        rp(490, 5, "bot", 11, outs=0),
+        rp(513, 5, "bot", 4, outs=1),   # 5회말 투수 교체
+        rp(518, 5, "bot", 6, outs=1),   # 새 투수 연속 투구 (1장 급락 오독 아님)
+        rp(525, 5, "bot", 11, outs=2),  # 5회말 투구 수 누적
+        rp(548, 6, "bot", None, outs=0),  # 6회말 진입(해설 매칭용 안정 점수판)
+        rp(555, 6, "bot", 3, outs=0),   # 6회말 투수 교체 (513s와 42초 차이, 다른 이닝)
+    ]
+    cues = [Cue(550, "speech", "그리고 지금은 마운드 위에 황준서가 있습니다")]
+    subs = [j for j in judge_checked(reads, cues, min_repeat=1) if j.kind == "sub"]
+    assert [(j.t, j.detail["inning"], j.detail["half"], j.detail["check"]) for j in subs] == [
+        (513.0, 5, "bot", "video_only"),
+        (550.0, 6, "bot", "confirmed"),
+    ]
+    assert subs[1].detail["pitch_count_before"] == 11 and subs[1].detail["pitch_count_after"] == 3
+
+    # 같은 이닝 60초 안 중복 급감과 이닝 역행 오독(5회→4회)은 1건으로 억제 유지
+    same_inning = [
+        rp(485, 5, "bot", 18, outs=0),
+        rp(490, 5, "bot", 20, outs=0),
+        rp(510, 5, "bot", 3, outs=1),   # 1차 교체
+        rp(515, 5, "bot", 5, outs=1),   # 새 투수 연속 투구
+        rp(520, 5, "bot", 12, outs=1),
+        rp(525, 5, "bot", 14, outs=1),
+        rp(535, 5, "bot", 2, outs=2),   # 같은 5회말 25초 뒤 급감 → 쿨다운 차단
+        rp(538, 5, "bot", 3, outs=2),
+        rp(545, 4, "bot", 1, outs=2),   # 이닝 역행 오독(4회) → 차단
+        rp(548, 4, "bot", 2, outs=2),
+    ]
+    same_subs = [j for j in judge_checked(same_inning, [], min_repeat=1) if j.kind == "sub"]
+    assert [(j.t, j.detail["inning"]) for j in same_subs] == [(510.0, 5)]
+
+    # P0 회귀 방지: 해설 0건 + 5회말(513s) + 6회말(555s)은 둘 다 video_only여야 한다
+    no_asr = [j for j in judge_checked(reads, [], min_repeat=1) if j.kind == "sub"]
+    assert [(j.t, j.detail["inning"], j.detail["check"]) for j in no_asr] == [
+        (513.0, 5, "video_only"),
+        (555.0, 6, "video_only"),
+    ]
+    # 5회말 영상 교체(513s) + 6회말 해설 단독(550s, 6회말 영상 교체 없음) → video_only + speech_only
+    reads_only_5 = reads[:6]
+    split_subs = [j for j in judge_checked(reads_only_5, cues, min_repeat=1) if j.kind == "sub"]
+    assert [(j.t, j.detail["inning"], j.detail["check"]) for j in split_subs] == [
+        (513.0, 5, "video_only"),
+        (550.0, 6, "speech_only"),
+    ]
+
+    # P1 회귀 방지 1: V2(pitch_count 없음) 이닝 경계 해설 2건(15초 간격)은 기존처럼 1건 유지
+    v2_reads = [rp(500, 5, "bot", None), rp(522, 6, "bot", None)]
+    v2_cues = [
+        Cue(510, "speech", "투수 교체합니다"),
+        Cue(525, "speech", "투수 교체합니다"),
+    ]
+    v2_subs = [j for j in judge_checked(v2_reads, v2_cues, min_repeat=1) if j.kind == "sub"]
+    assert len(v2_subs) == 1 and v2_subs[0].detail["check"] == "speech_only"
+
+    # P1 회귀 방지 2: ASR 경계(510s→5회) + 6회말 점수판(535s) 단독 → 1건 confirmed(이닝 6 보정)
+    asr_edge_reads = [
+        rp(505, 5, "bot", 65, outs=2),
+        rp(515, 5, "bot", 67, outs=2),
+        rp(535, 6, "bot", 2, outs=0),
+        rp(540, 6, "bot", 4, outs=0),
+    ]
+    asr_edge_cues = [Cue(510, "speech", "투수 교체합니다")]
+    edge_subs = [j for j in judge_checked(asr_edge_reads, asr_edge_cues, min_repeat=1)
+                 if j.kind == "sub"]
+    assert [(j.t, j.detail["inning"], j.detail["check"]) for j in edge_subs] == [
+        (510.0, 6, "confirmed"),
+    ]

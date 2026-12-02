@@ -69,6 +69,8 @@ class Layout:
     bases: dict[int, Point]  # 1·2·3루 다이아몬드 중심 (화면 비율)
     outs: tuple[Point, ...]  # 아웃 점 중심들 (화면 비율)
     crop: Optional[tuple[float, float, float, float]] = None  # 점수판 영역(x, y, w, h 비율)
+    # v3 투구 수 판독용 확장 영역(투수 이름·투구 수 줄 포함, 타자 타순 줄은 제외)
+    pitch_crop: Optional[tuple[float, float, float, float]] = None
     scale: float = 3.0  # VLM에 보낼 때 crop을 키우는 배율 — 넓은 띠는 1.5면 된다
     base_fill: str = "color"  # 주자 칸을 채우는 방식: color(색) | bright(흰색)
     half: Optional[tuple[float, float, float, float]] = None  # ▲/▼ 칸(x0, y0, x1, y1 비율)
@@ -112,7 +114,7 @@ class Layout:
     @classmethod
     def load(cls, path: Path) -> "Layout":
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
-        for key in ("crop", "half", "mark", "vlm_mask"):
+        for key in ("crop", "pitch_crop", "half", "mark", "vlm_mask"):
             if raw.get(key) is not None and len(raw[key]) != 4:
                 raise ValueError(f"{path}: {key}는 숫자 4개(x0, y0, x1, y1 또는 x, y, w, h)다")
         if raw.get("half_by", "shape") not in ("shape", "position"):
@@ -133,6 +135,22 @@ class Layout:
             if any(len(pt) != 2 for pt in pts):
                 raise ValueError(f"{path}: {key} 지점은 x, y 두 숫자다")
         crop = raw.get("crop")
+        pitch_crop = raw.get("pitch_crop")
+        if pitch_crop is not None and crop is None:
+            raise ValueError(f"{path}: pitch_crop은 crop과 함께 적는다")
+        for key, region in (("crop", crop), ("pitch_crop", pitch_crop)):
+            if region is not None:
+                try:
+                    rx, ry, rw, rh = (float(v) for v in region)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(
+                        f"{path}: {key}는 숫자 4개(x, y, w, h)다"
+                    ) from exc
+                if not (0 <= rx < 1 and 0 <= ry < 1 and rw > 0 and rh > 0
+                        and rx + rw <= 1.0 + 1e-6 and ry + rh <= 1.0 + 1e-6):
+                    raise ValueError(
+                        f"{path}: {key}는 화면 안 0~1 비율(x, y, w>0, h>0)이다"
+                    )
         half = raw.get("half")
         mask = raw.get("vlm_mask")
         if mask and not crop:
@@ -147,6 +165,8 @@ class Layout:
             bases={int(k): (float(v[0]), float(v[1])) for k, v in raw["bases"].items()},
             outs=tuple((float(x), float(y)) for x, y in raw["outs"]),
             crop=tuple(float(v) for v in crop) if crop else None,  # type: ignore[arg-type]
+            pitch_crop=tuple(float(v) for v in pitch_crop)  # type: ignore[arg-type]
+            if pitch_crop else None,
             scale=float(raw.get("scale", 3.0)),
             base_fill=str(raw.get("base_fill", "color")),
             half=tuple(float(v) for v in half) if half else None,  # type: ignore[arg-type]

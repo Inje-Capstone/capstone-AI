@@ -7,18 +7,41 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from typing import Optional
+from typing import Any, Optional
 
 Bases = tuple[bool, bool, bool]
 # 판독 시각을 화소 상태가 바뀐 초로 이만큼 넘게 앞당겼으면 볼카운트(그 판독을 실제로 읽은
 # 화면의 값)는 그 시각의 카운트가 아니다 — 판독기의 RESTAMP_MIN_SEC와 같다
 LATE_COUNT_SEC = 2.0
+# 한 투수의 경기당 투구 수 상한 — 이를 넘는 숫자는 등번호·타율·구속 오독으로 보고 버린다
+MAX_PITCH_COUNT = 200
+
+
+def parse_pitch_count(raw: Any) -> Optional[int]:
+    """점수판 투구 수 원시 값(정수·'42'·'P 42'·'투구수 42' 등)을 유효 정수(0..200)로 정리한다."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        val = raw
+    elif isinstance(raw, str):
+        s = raw.strip()
+        for prefix in ("투구수", "P", "p"):
+            if s.startswith(prefix):
+                s = s[len(prefix):].lstrip(" :\t")
+                break
+        if not (s and s.isascii() and s.isdigit()):
+            return None
+        val = int(s)
+    else:
+        return None
+    return val if 0 <= val <= MAX_PITCH_COUNT else None
 
 
 @dataclass(frozen=True)
 class Reading:
     """한 시점의 점수판. `t`는 영상 기준 초. `read_t`는 그 판독을 실제로 읽은 화면의 시각 —
-    판독기가 `t`를 주자·아웃이 바뀐 초로 앞당겼을 때만 `t`와 다르다(없으면 모름)."""
+    판독기가 `t`를 주자·아웃이 바뀐 초로 앞당겼을 때만 `t`와 다르다(없으면 모름).
+    `pitch_count`는 현재 마운드 투수의 누적 투구 수(점수판에 표시될 때만, 비교·안정화 키 제외)."""
 
     t: float
     inning: int
@@ -30,6 +53,7 @@ class Reading:
     away: int
     home: int
     read_t: Optional[float] = field(default=None, compare=False)
+    pitch_count: Optional[int] = field(default=None, compare=False)
 
     def late_count(self) -> bool:
         """볼카운트를 이 시각보다 LATE_COUNT_SEC 넘게 뒤에 읽었나 — 그 사이 투구가 더

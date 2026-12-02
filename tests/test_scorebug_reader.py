@@ -485,3 +485,323 @@ def test_pixel_states_keep_the_state_under_a_mark_that_leaves_it_visible(tmp_pat
     reader = sr.ScorebugReader("K", "http://x", "m", layout=replace(hides, mark_hides_state=False))
     state = ((1,), 2, None)
     assert reader.pixel_states("g.mp4", 0.0, 3.0, thumbs, 0) == [state, None, state]
+
+
+def test_normalize_reading_parses_optional_pitch_count_and_v3_prompt():
+    """pitch_count는 0~200 정수·'P 42' 문자열만 싣고, bool·음수·타율(312) 등은 생략한다."""
+    from app.adapters.video.scorebug_reader import READ_PROMPT_V3
+
+    base = {"visible": True, "inning": 5, "half": "top", "balls": 1, "strikes": 2,
+            "outs": 1, "bases": [], "away": 2, "home": 1}
+    assert "pitch_count" not in normalize_reading(base, 10.0)
+    assert normalize_reading({**base, "pitch_count": 72}, 10.0)["pitch_count"] == 72
+    assert normalize_reading({**base, "pitch_count": "P 0"}, 10.0)["pitch_count"] == 0
+    assert normalize_reading({**base, "pitch_count": "P: 42"}, 10.0)["pitch_count"] == 42
+    assert normalize_reading({**base, "pitch_count": "투구수 45"}, 10.0)["pitch_count"] == 45
+    assert normalize_reading({**base, "pitch_count": "45"}, 10.0)["pitch_count"] == 45
+    for bad in (None, True, False, -1, 201, 312, "abc", 12.5, "²", "1²", "P²", "P-5", "+5"):
+        assert "pitch_count" not in normalize_reading({**base, "pitch_count": bad}, 10.0), bad
+    assert '"pitch_count"' in READ_PROMPT_V3
+
+
+def test_synthesize_pixel_readings_fills_count_and_base_gaps_without_vlm():
+    """VLM 호출 없이 인접 동일 이닝·점수 사이 빠진 화소 볼카운트·주자·아웃 상태를 보간한다."""
+    import pytest
+
+    from app.adapters.video.scorebug_reader import synthesize_pixel_readings
+
+    def r(t, inning=5, half="top", away=2, home=1, outs=0, bases=(), b=0, s=0, **kw):
+        return {
+            "t": t, "inning": inning, "half": half, "away": away, "home": home,
+            "outs": outs, "bases": list(bases), "balls": b, "strikes": s, **kw,
+        }
+
+    # 1) PO3 @536·645 유형: 0사 1루 0-0 → (2초 이상 0-2 카운트, 1사 1루 3-2) → 1사 1·2루 0-0
+    reads = [r(100.0, outs=0, bases=[1], b=0, s=0), r(120.0, outs=1, bases=[1, 2], b=0, s=0)]
+    states = (
+        [((1,), 0, (0, 0))] * 4
+        + [((1,), 0, (0, 2))] * 3      # i=4..6 → count_only → t=104.5
+        + [None] * 2
+        + [((1,), 1, (3, 2))] * 4      # i=9..12 → bases/outs 변화 → t=110.0
+        + [((1, 2), 1, (0, 0))] * 8
+    )
+    out = synthesize_pixel_readings(reads, states, 100.0)
+    interps = [x for x in out if x.get("pixel_interp")]
+    assert [(x["t"], x["outs"], x["bases"], x["balls"], x["strikes"]) for x in interps] == [
+        (104.5, 0, [1], 0, 2),
+        (110.0, 1, [1], 3, 2),
+    ]
+
+    # 2) 이닝이나 점수가 달라진 구간은 보간하지 않는다(단조성 미보장)
+    scored = [r(100.0, away=2, home=1), r(120.0, away=3, home=1)]
+    assert synthesize_pixel_readings(scored, states, 100.0) == scored
+
+    # 3) 아웃 단조성 위반·범위 밖 카운트·bool·half 불일치는 건너뛴다
+    bad_states = (
+        [((), 2, (1, 1), "top")] * 3      # outs=2 > nxt.outs=1 → 스킵
+        + [((), 0, (4, 1), "top")] * 3    # balls=4 범위 밖 → 스킵
+        + [((), 0, (1, 2), "bot")] * 3    # half 불일치 → 스킵
+        + [((), 0, (True, 1), "top")] * 3  # bool → 스킵
+        + [((), 0, (2, 2), "top")] * 3    # 정상 → 채택 (i=12 → t=112.5)
+    )
+    out_bad = synthesize_pixel_readings([r(100.0, outs=0), r(125.0, outs=1)], bad_states, 100.0)
+    assert [(x["t"], x["balls"], x["strikes"]) for x in out_bad if x.get("pixel_interp")] == [
+        (112.5, 2, 2)
+    ]
+
+    # 4) 점 볼카운트 없는 레이아웃(cnt=None): 새 타석은 0-0, 주자만 이동(도루)은 직전 카운트 유지
+    no_cnt_states = (
+        [((1,), 0, None)] * 3
+        + [((2,), 0, None)] * 3        # i=3..5: 1루→2루 도루(직전 1-2 카운트 유지)
+        + [((2,), 1, None)] * 3        # i=6..8: 아웃 증가(새 타석 → 0-0)
+        + [((1, 2), 1, None)] * 5
+    )
+    out_nc = synthesize_pixel_readings(
+        [r(100.0, outs=0, bases=[1], b=1, s=2), r(115.0, outs=1, bases=[1, 2], b=0, s=0)],
+        no_cnt_states,
+        100.0,
+    )
+    assert [(x["t"], x["outs"], x["bases"], x["balls"], x["strikes"])
+            for x in out_nc if x.get("pixel_interp")] == [
+        (104.0, 0, [2], 1, 2),
+        (107.0, 1, [2], 0, 0),
+    ]
+
+    with pytest.raises(ValueError, match="min_len"):
+        synthesize_pixel_readings(reads, states, 100.0, min_len=0)
+
+
+def test_reader_interpolates_pixel_states_even_when_max_reads_reached(tmp_path, monkeypatch):
+    """ScorebugReader.read()는 max_reads 소진 뒤에도 로컬 화소로 중간 카운트를 보간한다."""
+    import app.adapters.video.scorebug_reader as sr
+
+    reader = sr.ScorebugReader("K", "http://x", "m", max_reads=2, every=8, changes=True,
+                               layout=_bar_layout(tmp_path))
+    reader.find_in_layout = lambda video, duration, start: (reader.layout.crop, 0.0)
+    reader._thumbs = lambda video, corner, start, duration: [b"t"] * 20
+    monkeypatch.setattr(sr, "plan_both", lambda thumbs, ref, every, max_reads: [(0, 0), (16, 16)])
+    states = [((), 0, (0, 0))] * 4 + [((), 0, (0, 2))] * 4 + [((), 1, (0, 0))] * 12
+    reader.pixel_states = lambda video, start, duration, thumbs, ref: states
+    asked = []
+    reader._frame = lambda video, t, vf: asked.append(t) or b"jpg"
+    reader._ask = lambda images, text, max_tokens: {
+        "visible": True, "inning": 1, "half": "top", "balls": 0, "strikes": 0, "outs": 0,
+        "bases": [], "away": 0, "home": 0}
+    px = _token_pixels(monkeypatch, sr, {b"A": ([], 0), b"B": ([], 1)})
+    reader._rgb = lambda video, t: px(b"A" if t < 8 else b"B")
+    out = reader.read("g.mp4", 20.0)
+    # VLM은 2번만 호출(추가 호출 0회)했는데 restamp(9.0) + 중간 0-2 보간(4.5)이 모두 잡힌다
+    assert len(asked) == 2
+    assert [(r["t"], r["outs"], r["balls"], r["strikes"]) for r in out["scoreboard"]] == [
+        (0.0, 0, 0, 0),
+        (4.5, 0, 0, 2),
+        (9.0, 1, 0, 0),
+    ]
+
+
+def test_synthesize_pixel_readings_p0_and_p1_regressions():
+    """적대적 리뷰 P0·P1 회귀 테스트: restamp 역전·cnt=None 출루·단조성·오염 입력·시각 충돌."""
+    from app.adapters.video.scorebug_reader import synthesize_pixel_readings
+    from app.domain.scorebug import stabilize, transitions
+    from app.domain.video_judge import observe
+
+    def r(t, inning=5, half="top", away=2, home=1, outs=0, bases=(), b=0, s=0, **kw):
+        return {
+            "t": t, "inning": inning, "half": half, "away": away, "home": home,
+            "outs": outs, "bases": list(bases), "balls": b, "strikes": s, **kw,
+        }
+
+    # P0-1: restamp로 앞당겨진 prev(t=111.0, read_t=115.5, 0-2) 뒤에 과거 0-0/0-1 역전 삽입 금지
+    restamped = [
+        r(111.0, outs=0, bases=[1], b=0, s=2, read_t=115.5),
+        r(125.0, outs=1, bases=[1], b=0, s=0, read_t=125.5),
+    ]
+    st_p0 = (
+        [None] * 10
+        + [((1,), 0, (0, 0))] * 2      # i=10..11 (과거)
+        + [((1,), 0, (0, 1))] * 2      # i=12..13 (과거)
+        + [((1,), 0, (0, 2))] * 4      # i=14..17
+        + [((1,), 0, (1, 2))] * 2      # i=18..19 (read_t 이후 새 카운트 → 채택!)
+        + [((1,), 1, (0, 0))] * 6
+    )
+    out_p0 = synthesize_pixel_readings(restamped, st_p0, 100.0)
+    assert [(x["t"], x["balls"], x["strikes"]) for x in out_p0 if x.get("pixel_interp")] == [
+        (118.5, 1, 2)
+    ]
+
+    # P0-2: cnt=None에서 (1,)→(1,2) / ()→(2,) / () 2-2→(1,)→(2,) 새 타석 0-0 유지(2-2 부활 금지)
+    st_pa = (
+        [((), 0, None)] * 2
+        + [((1,), 0, None)] * 2        # 1루 출루 → 0-0
+        + [((2,), 0, None)] * 2        # 2루 도루 → 직전 0-0 유지(2-2 부활 금지!)
+        + [((1, 2), 0, None)] * 2      # 1·2루 추가 출루 → 0-0
+        + [((1, 2), 1, None)] * 4
+    )
+    out_pa = synthesize_pixel_readings(
+        [r(100.0, outs=0, bases=[], b=2, s=2), r(112.0, outs=1, bases=[1, 2], b=0, s=0)],
+        st_pa,
+        100.0,
+    )
+    assert [(x["bases"], x["balls"], x["strikes"]) for x in out_pa if x.get("pixel_interp")] == [
+        ([1], 0, 0), ([2], 0, 0), ([1, 2], 0, 0),
+    ]
+
+    # P1-1 & P1-2: half 변화 1+1초 미병합, 아웃 역행(1→0)·주자+아웃 감소·카운트 역행 차단
+    st_mono = (
+        [((1, 2), 0, (1, 2), "top")] * 2
+        + [((1,), 0, (1, 2), "top")] * 2   # 주자 소실(mass 2→1) → 차단
+        + [((1, 2), 0, (0, 1), "top")] * 2  # 카운트 역행(1-2→0-1) → 차단
+        + [((1, 2), 1, (0, 0), "top")] * 2  # 정상 1사 1·2루 → 채택 (t=107.0)
+        + [((1, 2), 0, (0, 0), "top")] * 2  # 아웃 역행(1→0) → 차단
+        + [((1, 2), 1, (2, 1), "top")]      # half 다름 1+1초 → 2초 run 미성립
+        + [((1, 2), 1, (2, 1), "bot")]
+        + [((1, 2), 2, (0, 0), "top")] * 4
+    )
+    out_mono = synthesize_pixel_readings(
+        [r(100.0, outs=0, bases=[1, 2], b=1, s=2), r(115.0, outs=2, bases=[1, 2], b=0, s=0)],
+        st_mono,
+        100.0,
+    )
+    assert [(x["t"], x["outs"], x["bases"]) for x in out_mono if x.get("pixel_interp")] == [
+        (107.0, 1, [1, 2])
+    ]
+
+    # P1-3 & P1-4: 오염 입력(비정렬/중복/범위밖 bases, outs=3/True) 차단 + 시각 충돌 방지
+    st_dirty = (
+        [([0, 4], 0, (1, 0))] * 2      # 범위 밖 베이스 → 차단
+        + [([True], 0, (1, 0))] * 2    # bool 베이스 → 차단
+        + [((), 3, (0, 0))] * 2        # outs=3 → 차단
+        + [((), True, (0, 0))] * 2     # bool outs → 차단
+        + [([2, 1, 1], 0, (1, 1))] * 2  # 비정렬·중복 → 정규화 [1, 2]
+    )
+    out_d = synthesize_pixel_readings(
+        [r(100.0, outs=0, bases=[2, 1], b=0, s=0), r(115.0, outs=0, bases=[1, 2], b=2, s=2)],
+        st_dirty,
+        100.0,
+    )
+    assert [(x["bases"], x["balls"], x["strikes"]) for x in out_d if x.get("pixel_interp")] == [
+        ([1, 2], 1, 1)
+    ]
+
+    # 반올림 경계(p_t=111.999)에서 연속 두 run이 동일 t_use로 충돌하지 않고 엄격 증가
+    st_col = [None] * 10 + [((1,), 0, (0, 0))] * 2 + [((1,), 0, (1, 0))] * 2
+    out_col = synthesize_pixel_readings(
+        [r(111.999, outs=0, bases=[], b=0, s=0), r(120.0, outs=1, bases=[1], b=0, s=0)],
+        st_col,
+        100.0,
+    )
+    ts = [x["t"] for x in out_col]
+    assert ts == sorted(set(ts)) and len(ts) == 4
+
+    # 하류 observe() → stabilize(min_repeat=1) → transitions() 호환성 확인
+    snap = {"scorebug": {"scoreboard": out_p0, "min_repeat": 1}, "events": [], "speech": []}
+    readings, _cues, repeat = observe(snap)
+    trs = transitions(stabilize(readings, min_repeat=repeat))
+    assert any(tr.before.balls == 1 and tr.before.strikes == 2 for tr in trs)
+
+
+def test_layout_pitch_crop_used_only_for_v3(tmp_path):
+    """Layout.pitch_crop 검증 및 READ_PROMPT_V3에서만 확장 크롭 사용(v2는 기존 crop 불변)."""
+    import json
+
+    from app.adapters.video.scorebug_layout import Layout
+    from app.adapters.video.scorebug_reader import READ_PROMPT_V2, READ_PROMPT_V3, ScorebugReader
+
+    base = {
+        "name": "test_sb",
+        "crop": [0.05, 0.07, 0.16, 0.08],
+        "pitch_crop": [0.05, 0.07, 0.16, 0.12],
+        "scale": 2.0,
+        "prompt_note": "테스트 안내",
+        "bases": {"1": [0.2, 0.1], "2": [0.18, 0.09], "3": [0.16, 0.1]},
+        "outs": [[0.14, 0.13], [0.15, 0.13]],
+    }
+    p_ok = tmp_path / "ok.json"
+    p_ok.write_text(json.dumps(base), encoding="utf-8")
+    lay = Layout.load(p_ok)
+    assert lay.crop == (0.05, 0.07, 0.16, 0.08)
+    assert lay.pitch_crop == (0.05, 0.07, 0.16, 0.12)
+
+    # 잘못된 길이·0 이하 크기·화면 초과·None 원소·crop 없이 pitch_crop 단독 검증
+    for bad in ([0.05, 0.07, 0.16], [0.05, 0.07, 0.0, 0.12], [0.9, 0.07, 0.2, 0.12],
+                [0.05, None, 0.16, 0.12]):
+        p_bad = tmp_path / "bad.json"
+        p_bad.write_text(json.dumps({**base, "pitch_crop": bad}), encoding="utf-8")
+        with pytest.raises(ValueError):
+            Layout.load(p_bad)
+    p_no_crop = tmp_path / "no_crop.json"
+    p_no_crop.write_text(json.dumps({k: v for k, v in base.items() if k != "crop"}),
+                         encoding="utf-8")
+    with pytest.raises(ValueError):
+        Layout.load(p_no_crop)
+
+    r_v2 = ScorebugReader(api_key="k", base_url="http://x", model="m", layout=lay,
+                          prompt=READ_PROMPT_V2)
+    r_v3 = ScorebugReader(api_key="k", base_url="http://x", model="m", layout=lay,
+                          prompt=READ_PROMPT_V3)
+    r_custom = ScorebugReader(api_key="k", base_url="http://x", model="m", layout=lay,
+                              prompt=READ_PROMPT_V3 + " Extra instruction.")
+    assert r_v2._read_crop() == lay.crop
+    assert r_v3._read_crop() == lay.pitch_crop
+    assert r_custom._read_crop() == lay.pitch_crop
+    # prompt_note가 덧붙어 self.prompt != READ_PROMPT_V3여도 _wants_pitch_count 유지
+    assert r_v3.prompt != READ_PROMPT_V3 and r_v3._read_crop() == lay.pitch_crop
+
+    # pitch_crop이 없으면 v3에서도 기존 crop으로 폴백
+    p_no = tmp_path / "no_pitch.json"
+    no_pc = {k: v for k, v in base.items() if k != "pitch_crop"}
+    p_no.write_text(json.dumps(no_pc), encoding="utf-8")
+    lay_no = Layout.load(p_no)
+    assert ScorebugReader(
+        api_key="k", base_url="http://x", model="m", layout=lay_no, prompt=READ_PROMPT_V3
+    )._read_crop() == lay_no.crop
+
+    # find_in_layout과 read_frame이 v2는 crop, v3는 pitch_crop으로 vlm_filter 호출,
+    # read()의 _thumbs는 투수 줄 변동 영향을 피하려 고정 본체 crop 유지
+    seen_filters: list[str] = []
+    seen_thumbs: list[object] = []
+
+    def fake_frame(self, video, t, vf):
+        seen_filters.append(vf)
+        return b"jpg"
+
+    def fake_ask(self, frames, prompt, max_tokens):
+        return {
+            "visible": True, "inning": 5, "half": "bot", "balls": 1, "strikes": 2,
+            "outs": 1, "bases": [1], "away": 1, "home": 0, "pitch_count": 42,
+        }
+
+    def fake_rgb(self, video, t):
+        from app.adapters.video.scorebug_reader import RGB_H, RGB_W
+        return bytes(RGB_W * RGB_H * 3)
+
+    def fake_thumbs(self, video, corner, start, duration):
+        seen_thumbs.append(corner)
+        return []
+
+    r_v2._frame = fake_frame.__get__(r_v2, ScorebugReader)
+    r_v2._ask = fake_ask.__get__(r_v2, ScorebugReader)
+    r_v2._rgb = fake_rgb.__get__(r_v2, ScorebugReader)
+    r_v3._frame = fake_frame.__get__(r_v3, ScorebugReader)
+    r_v3._ask = fake_ask.__get__(r_v3, ScorebugReader)
+    r_v3._rgb = fake_rgb.__get__(r_v3, ScorebugReader)
+    r_v3._thumbs = fake_thumbs.__get__(r_v3, ScorebugReader)
+    c2, _ = r_v2.find_in_layout(tmp_path / "v.mp4", 60.0)
+    c3, _ = r_v3.find_in_layout(tmp_path / "v.mp4", 60.0)
+    assert c2 == lay.crop and "ih*0.08" in seen_filters[0]
+    assert c3 == lay.pitch_crop and "ih*0.12" in seen_filters[1]
+    seen_filters.clear()
+    r_v3.read_frame(tmp_path / "v.mp4", 10.0)
+    assert seen_filters and "ih*0.12" in seen_filters[0]
+    r_v3.read(tmp_path / "v.mp4", 60.0)
+    assert seen_thumbs == [lay.crop]
+
+    # vlm_filter: vlm_mask + pitch_crop 조합 정상 상대좌표 + 영역 밖 mask 생략(음수 drawbox 금지)
+    from app.adapters.video.scorebug_reader import vlm_filter
+    p_mask = tmp_path / "mask.json"
+    p_mask.write_text(json.dumps({**base, "vlm_mask": [0.13, 0.08, 0.17, 0.14]}), encoding="utf-8")
+    lay_mask = Layout.load(p_mask)
+    vf_in = vlm_filter(lay_mask, lay_mask.pitch_crop, 2.0)
+    assert "drawbox=x=iw*0.5000:y=ih*0.0833:w=iw*0.2500:h=ih*0.5000" in vf_in
+    vf_out = vlm_filter(lay_mask, (0.5, 0.5, 0.2, 0.2), 2.0)
+    assert "drawbox=" not in vf_out

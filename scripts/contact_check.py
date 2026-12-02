@@ -35,9 +35,37 @@ from app.domain.contact import Body, Scene, analyze  # noqa: E402
 MIN_SCALE = 0.1  # 화면 높이 대비 — 이보다 작은 사람(먼 외야·관중석)은 접촉을 가릴 수 없다
 WINDOW = 600.0  # 경기 전체는 이만큼씩 잘라 관절을 뽑고 잰다
 FPS, MODE = 10.0, "balanced"  # 관절 추출 기본 — 다르면 캐시를 따로 둔다
+DET_EVERY = 2  # 매 N프레임마다 검출(사이는 직전 관절 박스로 추적, 화면 전환 시 즉시 재검출)
 KINDS = ("slide", "slide_tag", "collision")
 TOLERANCE = 1.0  # 정답 시각과 이만큼(초) 안이면 같은 동작
 REVIEW = 1.0  # 그냥 접촉도 이 속도(키/초) 이상 다가왔으면 프레임을 남긴다 — 놓친 충돌 찾기
+
+_EXTRACTORS: dict[tuple[float, str, int], PeoplePoseExtractor] = {}
+
+
+def _get_extractor(fps: float, mode: str, det_every: int = DET_EVERY) -> PeoplePoseExtractor:
+    """같은 설정의 ONNX 모델을 창마다 다시 올리지 않도록 재사용한다."""
+    key = (fps, mode, det_every)
+    ext = _EXTRACTORS.get(key)
+    if ext is None:
+        ext = PeoplePoseExtractor(
+            fps=fps, mode=mode, det_every=det_every, body=shared_body(mode)
+        )
+        _EXTRACTORS[key] = ext
+    return ext
+
+
+def shared_body(mode: str = MODE) -> Any:
+    """이미 로드된 같은 mode의 rtmlib Body 모델이 있으면 돌려준다(SwingExtractor 공유용)."""
+    for (_fps, m, _de), ext in _EXTRACTORS.items():
+        if m == mode:
+            return ext.body
+    return None
+
+
+def clear_extractors() -> None:
+    """재사용 중인 추출기 캐시를 비운다(메모리 해제·테스트 격리용)."""
+    _EXTRACTORS.clear()
 
 
 def detected(summary: dict[str, Any]) -> dict[str, list[tuple[float, float]]]:
@@ -78,20 +106,24 @@ def _boxes_at(sc: Scene, t: float, who: tuple[int, ...]) -> dict[int, Body]:
 
 
 def caches(video: Path, start: float = 0.0, end: Optional[float] = None,
-           fps: float = FPS, mode: str = MODE) -> tuple[Path, Path]:
-    """(관절, 카메라) 캐시 경로. 구간을 잘라 보면 구간마다, 관절 모델·fps가 기본과 다르면 따로."""
+           fps: float = FPS, mode: str = MODE,
+           det_every: int = DET_EVERY) -> tuple[Path, Path]:
+    """(관절, 카메라) 캐시 경로. 구간·모델·fps·검출 주기가 기본과 다르면 따로 둔다."""
     span = "" if start == 0 and end is None else f".{start:g}-{end:g}"
     model = "" if (fps, mode) == (FPS, MODE) else f".{mode}{fps:g}"
-    return (video.with_suffix(f"{span}{model}.people.json"),
-            video.with_suffix(f"{span}.cam.json"))  # 카메라는 원본 프레임마다라 모델과 무관
+    stride = "" if det_every == DET_EVERY else f".de{det_every}"
+    return (video.with_suffix(f"{span}{model}{stride}.people.json"),
+            video.with_suffix(f"{span}.cam.json"))  # 카메라는 최대 30fps 원본 기준이라 모델과 무관
 
 
 def load_frames(video: Path, extractor_args: argparse.Namespace, start: float = 0.0,
                 end: Optional[float] = None) -> tuple[list, int]:
     """(카메라 이동을 붙인 사람 관절 프레임, 화면 높이) — 없으면 뽑아서 캐시한다."""
-    cache, cam_cache = caches(video, start, end, extractor_args.fps, extractor_args.mode)
+    det_every = getattr(extractor_args, "det_every", DET_EVERY)
+    cache, cam_cache = caches(video, start, end, extractor_args.fps, extractor_args.mode,
+                              det_every=det_every)
     if not cache.exists():
-        extractor = PeoplePoseExtractor(fps=extractor_args.fps, mode=extractor_args.mode)
+        extractor = _get_extractor(extractor_args.fps, extractor_args.mode, det_every)
         doc = people_to_json(extractor.extract(video, start, end), extractor.size)
         cache.write_text(json.dumps(doc), encoding="utf-8")
     doc = json.loads(cache.read_text(encoding="utf-8"))  # 캐시를 거쳐 읽어 늘 같은 결과
@@ -155,22 +187,51 @@ def summarize_long(video: Path, args: argparse.Namespace, start: float, end: flo
 
 
 def views_after(video: Path, args: argparse.Namespace, times: Sequence[float], start: float,
-                end: float, window: float = WINDOW) -> list[Optional[str]]:
-    """투구 화면이 끝난 시각마다 공이 맞아 나갔나(play_view) — summarize_long과 같은 창 캐시."""
-    from app.domain.play_view import play_view
+                end: float, window: float = WINDOW,
+                untils: Optional[Sequence[Optional[float]]] = None) -> list[Optional[str]]:
+    """투구 화면이 끝난 시각마다 공이 맞아 나갔나(play_view) — summarize_long과 같은 창 캐시.
 
-    found: dict[float, Optional[str]] = {}
+    `untils`가 주어지면 각 투구 뒤 관측 상한(다음 투구 화면 시작 시각)으로 넘긴다.
+    """
+    from app.domain.play_view import AFTER, play_view
+
+    if untils is not None and len(untils) != len(times):
+        raise ValueError(f"untils 길이({len(untils)})가 times 길이({len(times)})와 다르다")
+    bounds = list(untils) if untils is not None else [None] * len(times)
+    out: list[Optional[str]] = [None] * len(times)
+    cached: Optional[tuple[float, list]] = None  # 직전 창에서 미리 읽은 다음 창 재사용
     t = start
     while t < end:
         stop = min(t + window, end)
-        mine = [x for x in times if t <= x < stop]
+        mine = [(i, x, u) for i, (x, u) in enumerate(zip(times, bounds)) if t <= x < stop]
         if mine:
-            frames, _height = load_frames(video, args, t, stop)
+            if cached is not None and cached[0] == t:
+                frames = cached[1]
+                cached = None
+            else:
+                frames, _height = load_frames(video, args, t, stop)
+            # 창 끝(stop)을 넘는 투구 관측 구간이 있으면 다음 창 프레임도 이어 붙여 경계 오판 방지
+            need_next = stop < end and any(
+                (min(x + AFTER[1], u) if u is not None else x + AFTER[1]) > stop
+                for _, x, u in mine
+            )
+            view_frames = frames
+            if need_next:
+                next_stop = min(stop + window, end)
+                next_frames, _ = load_frames(video, args, stop, next_stop)
+                cached = (stop, next_frames)
+                tail_end = stop + AFTER[1] + 1.0
+                # any(f.t > hi) 판정이 끊기지 않도록 tail_end 이후 첫 프레임 1장까지 포함
+                extra = [f for f in next_frames if f.t <= tail_end]
+                after_tail = next((f for f in next_frames if f.t > tail_end), None)
+                if after_tail is not None:
+                    extra.append(after_tail)
+                view_frames = list(frames) + extra
             fps = getattr(args, "fps", FPS)
-            for x in mine:
-                found[x] = play_view(frames, x, fps)
+            for i, x, u in mine:
+                out[i] = play_view(view_frames, x, fps, until=u)
         t += window
-    return [found.get(x) for x in times]
+    return out
 
 
 def save_shot(video: Path, t: float, boxes: dict[int, Body], dest: Path, label: str) -> None:
@@ -196,6 +257,10 @@ def main() -> None:
     parser.add_argument("videos", nargs="+", type=Path)
     parser.add_argument("--fps", type=float, default=FPS)
     parser.add_argument("--mode", default=MODE, help="lightweight | balanced | performance")
+    parser.add_argument(
+        "--det-every", type=int, default=DET_EVERY,
+        help="매 N프레임마다 사람 검출(기본 2, 1이면 매 프레임 검출)",
+    )
     parser.add_argument("--shots", type=Path, default=None, help="후보 순간 프레임을 저장할 폴더")
     parser.add_argument(
         "--min-scale", type=float, default=MIN_SCALE, help="화면 높이 대비 최소 사람 키"
@@ -203,6 +268,8 @@ def main() -> None:
     parser.add_argument("--json", action="store_true", help="결과를 JSON으로")
     parser.add_argument("--truth", type=Path, default=None, help="정답 표와 비교")
     args = parser.parse_args()
+    if args.det_every < 1:
+        parser.error("--det-every는 1 이상이어야 한다")
     report: dict[str, Any] = {}
     truth = json.loads(args.truth.read_text(encoding="utf-8"))["clips"] if args.truth else None
     totals: dict[tuple[str, str], list[int]] = {}  # (묶음, 종류) → [맞힘, 헛것, 놓침]

@@ -30,6 +30,7 @@ from app.adapters.video.scorebug_layout import (
     decode_mark,
     rgb_sampler,
 )
+from app.domain.scorebug import parse_pitch_count
 
 # 모서리 후보 (x, y, w, h — 화면 비율)
 CORNERS = {
@@ -90,6 +91,27 @@ READ_PROMPT_V2 = (
     "The away team is listed first. MLB: TOP/BOT or arrows, '1 OUT'. "
     'If no score bug: {"visible": false}.'
 )
+READ_PROMPT_V3 = (
+    "This is an enlarged corner of a baseball TV broadcast. If a score bug is visible "
+    "(team scores, inning, ball-strike count, outs, base runners), read it. Answer JSON only: "
+    '{"visible": true|false, "inning": int, "half": "top"|"bot", "balls": int, "strikes": int, '
+    '"outs": int, "bases": [occupied bases among 1,2,3], "away": int, "home": int, '
+    '"pitch_count": int|null}. '
+    "How to read it: "
+    "INNING is the number next to the ▲/▼ arrow (▲ or 초 = top, ▼ or 말 = bottom). Ignore other "
+    "numbers such as batting order ('5. Name') and batting averages when reading inning. "
+    "PITCH_COUNT: if the current pitcher's pitch count is shown on the score bug (e.g. 'P 42', "
+    "'투구수 42', or a small pitch count number next to the pitcher's name), report it as an "
+    "integer (0-200); otherwise null. Never confuse pitch_count with inning, score, or speed. "
+    "COUNT is balls-strikes, e.g. 1-2 means 1 ball and 2 strikes. "
+    "OUTS: Korean broadcasts show two small out dots near the count. Count only the FILLED "
+    "(solid colored) dots: both filled = 2 outs, one = 1, none (hollow or pale) = 0. "
+    "BASES: three small diamonds placed like the infield. The TOP diamond is 2nd base, the RIGHT "
+    "diamond is 1st base, the LEFT diamond is 3rd base. A solid colored diamond = runner on that "
+    "base; a white, hollow or dashed diamond = empty. Decide each diamond by its position. "
+    "The away team is listed first. MLB: TOP/BOT or arrows, '1 OUT'. "
+    'If no score bug: {"visible": false}.'
+)
 
 
 # ── 순수 함수 (테스트 대상) ───────────────────────────────────────────────
@@ -114,10 +136,15 @@ def vlm_filter(layout: Optional[Layout], corner: Union[str, Region], scale: floa
         return vf
     x, y, w, h = region_of(corner)
     x0, y0, x1, y1 = layout.vlm_mask
-    rx, ry = (x0 - x) / w, (y0 - y) / h
-    rw, rh = (x1 - x0) / w, (y1 - y0) / h
+    rx0 = max(0.0, min(1.0, (x0 - x) / w))
+    ry0 = max(0.0, min(1.0, (y0 - y) / h))
+    rx1 = max(0.0, min(1.0, (x1 - x) / w))
+    ry1 = max(0.0, min(1.0, (y1 - y) / h))
+    rw, rh = rx1 - rx0, ry1 - ry0
+    if rw <= 0.0 or rh <= 0.0:
+        return vf
     color = "0x" + "".join(f"{round(c * 255):02X}" for c in layout.vlm_mask_rgb)
-    return (f"{vf},drawbox=x=iw*{rx:.4f}:y=ih*{ry:.4f}:w=iw*{rw:.4f}:h=ih*{rh:.4f}"
+    return (f"{vf},drawbox=x=iw*{rx0:.4f}:y=ih*{ry0:.4f}:w=iw*{rw:.4f}:h=ih*{rh:.4f}"
             f":color={color}:t=fill")
 
 
@@ -247,6 +274,190 @@ def restamp_to_states(readings: Sequence[dict[str, Any]], states: Sequence[Optio
     return moved
 
 
+COUNT_INTERP_OFFSET = 0.5  # 볼카운트 전용 변화(다음 공 before)는 1fps 프레임 중심 시각
+INTERP_MIN_GAP = 2.0  # 인접 VLM 판독 간격이 이 이상일 때만 중간 로컬 화소 보간
+
+
+def _norm_bases(raw: Any) -> Optional[tuple[int, ...]]:
+    """베이스 목록을 중복 제거·정렬된 1..3 튜플로 정규화한다. 비정상 원소면 None."""
+    if not isinstance(raw, (list, tuple, set, frozenset)):
+        return None
+    out: set[int] = set()
+    for b in raw:
+        if isinstance(b, bool) or not isinstance(b, int) or b not in (1, 2, 3):
+            return None
+        out.add(b)
+    return tuple(sorted(out))
+
+
+def _state_parts(
+    state: tuple,
+) -> Optional[tuple[tuple[int, ...], int, Optional[tuple[int, int]], Optional[str]]]:
+    """pixel_states 원소(3-튜플 또는 half 포함 4-튜플)를 정규화한다."""
+    if not isinstance(state, (list, tuple)) or len(state) < 3:
+        return None
+    bases = _norm_bases(state[0])
+    outs = state[1]
+    if bases is None or isinstance(outs, bool) or not isinstance(outs, int) or not 0 <= outs <= 2:
+        return None
+    raw_cnt = state[2]
+    cnt: Optional[tuple[int, int]] = None
+    if raw_cnt is not None:
+        if not isinstance(raw_cnt, (list, tuple)) or len(raw_cnt) != 2:
+            return None
+        b, s = raw_cnt[0], raw_cnt[1]
+        if (
+            isinstance(b, bool)
+            or isinstance(s, bool)
+            or not isinstance(b, int)
+            or not isinstance(s, int)
+            or not (0 <= b <= 3 and 0 <= s <= 2)
+        ):
+            return None
+        cnt = (b, s)
+    half = str(state[3]) if len(state) >= 4 and state[3] else None
+    return bases, outs, cnt, half
+
+
+def synthesize_pixel_readings(
+    readings: Sequence[dict[str, Any]],
+    states: Sequence[Optional[tuple]],
+    start: float,
+    min_len: int = STATE_MIN_SEC,
+) -> list[dict[str, Any]]:
+    """인접 VLM 판독 사이 (inning, half, away, home)이 같을 때 로컬 화소 상태 변화를 보간한다.
+
+    VLM 추가 호출(API 0회) 없이 1fps 화소 상태(`pixel_states`)에서 `min_len`초 이상 안정적으로
+    관측된 중간 볼카운트·주자·아웃 상태를 채워 8초 공백·`max_reads` 소진·503 실패로 빠진
+    중간 상태를 복원한다. 이닝·초/말·점수는 야구 규칙상 단조 증가이므로 양 끝 VLM 판독이 같으면
+    사이 구간 값도 동일함이 보장된다. 아웃·주자수+아웃·카운트 단조성과 `read_t` 이후 경계를
+    검증하고, 볼카운트 전용 변화는 +0.5초, 주자·아웃 변화는 `restamp_to_states`와 같은 +1.0초로
+    찍는다.
+    """
+    if min_len < 1:
+        raise ValueError(f"min_len은 1 이상이어야 한다: {min_len}")
+    if not readings or not states:
+        return list(readings)
+    ordered = sorted(readings, key=lambda r: r["t"])
+    clean = [r for r in ordered if not r.get("mark")]
+    if len(clean) < 2:
+        return ordered
+
+    # 연속 안정 화소 상태 구간 [(r0, r1, bases, outs, cnt, half), ...] — half까지 일치해야 병합
+    runs: list[tuple[int, int, tuple[int, ...], int, Optional[tuple[int, int]], Optional[str]]] = []
+    i, n = 0, len(states)
+    while i < n:
+        raw = states[i]
+        parsed = _state_parts(raw) if raw is not None else None
+        if parsed is None:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and states[j + 1] is not None:
+            p2 = _state_parts(states[j + 1])  # type: ignore[arg-type]
+            if p2 != parsed:
+                break
+            j += 1
+        if j - i + 1 >= min_len:
+            runs.append((i, j, parsed[0], parsed[1], parsed[2], parsed[3]))
+        i = j + 1
+    if not runs:
+        return ordered
+
+    added: list[dict[str, Any]] = []
+    for prev, nxt in zip(clean, clean[1:]):
+        if (prev["inning"], prev["half"], prev["away"], prev["home"]) != (
+            nxt["inning"], nxt["half"], nxt["away"], nxt["home"]
+        ):
+            continue
+        p_t, n_t = float(prev["t"]), float(nxt["t"])
+        if n_t - p_t < INTERP_MIN_GAP:
+            continue
+        prev_bases = _norm_bases(prev.get("bases"))
+        nxt_bases = _norm_bases(nxt.get("bases"))
+        prev_outs, nxt_outs = prev.get("outs"), nxt.get("outs")
+        if (
+            prev_bases is None
+            or nxt_bases is None
+            or isinstance(prev_outs, bool)
+            or isinstance(nxt_outs, bool)
+            or not isinstance(prev_outs, int)
+            or not isinstance(nxt_outs, int)
+            or not (0 <= prev_outs <= 2 and 0 <= nxt_outs <= 2)
+        ):
+            continue
+        prev_bo = (prev_bases, prev_outs)
+        nxt_bo = (nxt_bases, nxt_outs)
+        prev_read_t = float(prev["read_t"]) if prev.get("read_t") is not None else p_t
+        nxt_read_t = float(nxt["read_t"]) if nxt.get("read_t") is not None else n_t
+        nxt_b, nxt_s = int(nxt["balls"]), int(nxt["strikes"])
+        nxt_full = (nxt_bases, nxt_outs, nxt_b, nxt_s)
+        nxt_mass = len(nxt_bases) + nxt_outs
+
+        # 구간 내 직전 발행 상태를 추적해 다중 run 간 단조성·시각 순서를 보장한다
+        cur_bases, cur_outs = prev_bases, prev_outs
+        cur_b, cur_s = int(prev["balls"]), int(prev["strikes"])
+        last_t = p_t
+        for r0, r1, bases, outs, cnt, half in runs:
+            if half and half != prev["half"]:
+                continue
+            # 아웃 단조성 및 동일 점수(득점 0) 구간 주자+아웃 누적 비감소 검증
+            if not (cur_outs <= outs <= nxt_outs):
+                continue
+            mass = len(bases) + outs
+            if not (len(cur_bases) + cur_outs <= mass <= nxt_mass):
+                continue
+            is_count_only = (bases, outs) == (cur_bases, cur_outs)
+            offset = COUNT_INTERP_OFFSET if is_count_only else RESTAMP_SEEN_SEC
+            t_syn = round(start + r0 + offset, 2)
+            t_end = round(start + r1 + offset, 2)
+            # restamp로 앞당겨진 prev의 read_t보다 앞선 과거 카운트는 뒤로 역전 삽입하지 않는다
+            if is_count_only and (bases, outs) == prev_bo and t_syn < prev_read_t - 0.5:
+                continue
+            if t_end <= last_t or t_syn >= n_t or t_syn < p_t - 1.0:
+                continue
+            t_use = max(round(last_t + 0.5, 2), t_syn)
+            if not (last_t < t_use < n_t - 0.1):
+                continue
+            if cnt is not None:
+                b, st_c = cnt
+                cur_full = (bases, outs, b, st_c)
+                if cur_full == (cur_bases, cur_outs, cur_b, cur_s) or cur_full == nxt_full:
+                    continue
+                # 같은 (bases, outs) 내 카운트 역행 차단
+                if is_count_only and (b < cur_b or st_c < cur_s):
+                    continue
+                if (
+                    (bases, outs) == nxt_bo
+                    and nxt_read_t - n_t <= INTERP_MIN_GAP
+                    and (b > nxt_b or st_c > nxt_s)
+                ):
+                    continue
+            else:
+                if (bases, outs) == (cur_bases, cur_outs) or (bases, outs) == nxt_bo:
+                    continue
+                # 동일 점수 구간: 아웃·주자 수 증가는 새 타석(0-0), 그 외(도루 등)는 카운트 유지
+                new_pa = (outs > cur_outs) or (len(bases) > len(cur_bases))
+                b, st_c = (0, 0) if new_pa else (cur_b, cur_s)
+            cur_bases, cur_outs, cur_b, cur_s = bases, outs, b, st_c
+            last_t = t_use
+            added.append({
+                "t": t_use,
+                "inning": prev["inning"],
+                "half": prev["half"],
+                "balls": b,
+                "strikes": st_c,
+                "outs": outs,
+                "bases": list(bases),
+                "away": prev["away"],
+                "home": prev["home"],
+                "pixel_interp": True,
+            })
+    if not added:
+        return ordered
+    return sorted(ordered + added, key=lambda r: r["t"])
+
+
 def plan_reads(thumbs: Sequence[bytes], ref: int, max_reads: int = 10) -> list[tuple[int, int]]:
     """점수판이 보일 법한 순간들 → [(시작 프레임, 읽을 프레임)].
 
@@ -351,6 +562,9 @@ def normalize_reading(raw: Any, t: float) -> Optional[dict[str, Any]]:
         }
     except (KeyError, TypeError, ValueError):
         return None
+    pitch_count = parse_pitch_count(raw.get("pitch_count"))
+    if pitch_count is not None:
+        reading["pitch_count"] = pitch_count
     return reading if half and reading["inning"] >= 1 else None
 
 
@@ -375,6 +589,7 @@ class ScorebugReader:
         self.api_key, self.model, self.max_reads, self.ffmpeg = api_key, model, max_reads, ffmpeg
         self.base_url = base_url.rstrip("/")
         self.every, self.layout = every, layout
+        self._wants_pitch_count = '"pitch_count"' in prompt
         self.prompt = prompt  # READ_PROMPT_V2: 회차는 ▲/▼ 옆 숫자만(타순·투구 수를 회차로 읽음)
         if layout is not None and layout.prompt_note:  # 이 점수판만의 안내를 덧붙인다
             self.prompt = f"{prompt} {layout.prompt_note}"
@@ -580,16 +795,24 @@ class ScorebugReader:
                 return float(i + 1)
         return float(first)
 
+    def _read_crop(self) -> Optional[Region]:
+        """VLM에 보낼 점수판 영역 — v3 투구 수 판독이고 pitch_crop이 있으면 투수 줄까지 포함한다."""
+        if self.layout is None:
+            return None
+        if self._wants_pitch_count and self.layout.pitch_crop is not None:
+            return self.layout.pitch_crop
+        return self.layout.crop
+
     def read_frame(self, video: Path, t: float) -> Optional[dict[str, Any]]:
         """한 장만 읽는다(실시간 조각) — 위치 파일의 영역(crop)으로 자르고, 주자·아웃·초말은 화소로.
 
         점수판이 안 보이면 None. 실시간은 조각마다 한 장(5초 조각이면 분당 12회 — 요청 한도 안).
         """
-        if self.layout is None or self.layout.crop is None:
+        crop = self._read_crop()
+        if self.layout is None or crop is None:
             raise VideoAnalyzerError("한 장 판독은 점수판 영역(crop)이 있는 위치 파일이 필요하다")
         try:
-            frame = self._frame(video, t,
-                                vlm_filter(self.layout, self.layout.crop, self.layout.scale))
+            frame = self._frame(video, t, vlm_filter(self.layout, crop, self.layout.scale))
             r = normalize_reading(self._ask([frame], self.prompt, 256), t)
             if r:
                 px = self._rgb(video, t)
@@ -615,13 +838,13 @@ class ScorebugReader:
         self, video: Path, duration: float, start: float = 0.0
     ) -> tuple[Optional[Region], float]:
         """위치 파일에 점수판 영역이 있으면 고를 필요 없이, 보이는 때(기준 화면)만 찾는다."""
-        assert self.layout is not None and self.layout.crop is not None
+        crop = self._read_crop()
+        assert self.layout is not None and crop is not None
         for part in REF_TRIES + REF_MORE:
             t = start + min(max(0.0, duration * part), max(0.0, duration - 0.5))
-            frame = self._frame(video, t,
-                                vlm_filter(self.layout, self.layout.crop, self.layout.scale))
+            frame = self._frame(video, t, vlm_filter(self.layout, crop, self.layout.scale))
             if normalize_reading(self._ask([frame], self.prompt, 256), t):
-                return self.layout.crop, t
+                return crop, t
         return None, 0.0
 
     def read(self, video: Path, duration: float, start: float = 0.0) -> dict[str, Any]:
@@ -630,7 +853,7 @@ class ScorebugReader:
         시각은 영상 시작 기준 초. 경기 영상은 VLM이 본 구간(--start·--end·--limit)만 읽는다.
         """
         try:
-            fixed = self.layout is not None and self.layout.crop is not None
+            fixed = self.layout is not None and self._read_crop() is not None
             corner: Union[str, Region, None]
             if fixed:
                 corner, t_ref = self.find_in_layout(video, duration, start)
@@ -639,7 +862,13 @@ class ScorebugReader:
             scale = self.layout.scale if fixed and self.layout else 3.0
             if corner is None:
                 return {"corner": None, "scoreboard": [], "requests": self.requests}
-            thumbs = self._thumbs(video, corner, start, duration)
+            # 썸네일(가시성·변화 검출)은 투수 줄 변동 영향을 피하려 고정 본체(layout.crop) 유지
+            thumb_corner: Union[str, Region] = (
+                self.layout.crop
+                if fixed and self.layout is not None and self.layout.crop is not None
+                else corner
+            )
+            thumbs = self._thumbs(video, thumb_corner, start, duration)
             if not thumbs:
                 return {"corner": "layout" if fixed else corner, "scoreboard": [],
                         "requests": self.requests}
@@ -665,6 +894,8 @@ class ScorebugReader:
                 # 판독 시각을 그 주자·아웃이 처음 보인 초로(restamp_to_states)
                 restamp_to_states(readings, states, start)
                 readings.sort(key=lambda r: r["t"])
+                # VLM 호출 0회: 인접 동일 이닝·점수 사이의 빠진 로컬 화소 상태 보간
+                readings = synthesize_pixel_readings(readings, states, start)
         except (subprocess.CalledProcessError, VideoAnalyzerError) as exc:
             raise VideoAnalyzerError(f"점수판 판독 실패: {exc}") from exc
         return {
