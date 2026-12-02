@@ -345,3 +345,172 @@ def test_commentary_is_taken_in_ten_second_windows_on_odd_segments(tmp_path):
     got = seg._speech(VideoClip(tmp_path / "seg_00001.mp4", 5.0, 5.0))
     assert got == [{"t": 0.0, "text": "앞 조각 말"}, {"t": 5.0, "text": "뒤 조각 말"}]
     assert calls == [(".m4a", 10.0)]
+
+
+def test_scorebug_segments_short_tail_falls_back_to_zero_sec():
+    """짧은 꼬리 조각(FrameReadError)만 0.0s로 1회 폴백하고, 일반 API 오류는 중복 호출 금지."""
+    live = _load("live_video")
+    from app.adapters.video.base import VideoAnalyzerError, VideoClip
+    from app.adapters.video.scorebug_reader import FrameReadError
+
+    asked = []
+
+    class ShortReader:
+        def read_frame(self, video, t):
+            asked.append(t)
+            if t > 0:
+                raise FrameReadError("프레임을 못 읽음: EOF")
+            return {"t": t, "inning": 5, "half": "top", "balls": 0, "strikes": 1, "outs": 0,
+                    "bases": [], "away": 1, "home": 0}
+
+    out = live.ScorebugSegments(ShortReader()).analyze(VideoClip(Path("seg_00024.mp4"), 120.0, 5.0))
+    assert asked == [2.5, 0.0]
+    assert out.scoreboard[0]["t"] == 120.0
+
+    api_calls = []
+
+    class ApiFailReader:
+        def read_frame(self, video, t):
+            api_calls.append(t)
+            raise VideoAnalyzerError("요청 실패: https://api (HTTP Error 503: Service Unavailable)")
+
+    with pytest.raises(VideoAnalyzerError, match="503"):
+        live.ScorebugSegments(ApiFailReader()).analyze(VideoClip(Path("seg_00025.mp4"), 125.0, 5.0))
+    assert api_calls == [2.5]
+
+
+def test_scorebug_segments_speech_failure_preserves_scoreboard(tmp_path, monkeypatch, capsys):
+    """무오디오·Whisper 오류·비정상 파일명에서도 점수판 판독과 분석기를 유지한다."""
+    live = _load("live_video")
+    from app.adapters.video.base import VideoAnalyzerError, VideoClip
+
+    for k in (0, 1):
+        (tmp_path / f"seg_{k:05d}.mp4").write_bytes(b"x")
+
+    class Reader:
+        def read_frame(self, video, t):
+            return {"t": t, "inning": 2, "half": "bot", "balls": 1, "strikes": 1, "outs": 1,
+                    "bases": [], "away": 0, "home": 0}
+
+    # 1) ffmpeg concat 실패(무오디오) 격리
+    def fail_concat(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, ["ffmpeg"])
+
+    monkeypatch.setattr(live.subprocess, "run", fail_concat)
+
+    class BrokenWhisper:
+        ffmpeg = "ffmpeg"
+
+        def transcribe(self, video, duration, start):
+            raise AssertionError("ffmpeg concat 실패 전 호출되면 안 됨")
+
+    out = live.ScorebugSegments(Reader(), BrokenWhisper()).analyze(
+        VideoClip(tmp_path / "seg_00001.mp4", 5.0, 5.0)
+    )
+    assert len(out.scoreboard) == 1 and out.scoreboard[0]["t"] == 7.5
+    assert out.speech == []
+
+    # 2) transcribe() VideoAnalyzerError 및 error 항목 경고 로깅
+    monkeypatch.setattr(live.subprocess, "run", lambda *a, **kw: None)
+
+    class FailTranscribe:
+        ffmpeg = "ffmpeg"
+
+        def transcribe(self, video, duration, start):
+            raise VideoAnalyzerError("Whisper gRPC 오류")
+
+    out2 = live.ScorebugSegments(Reader(), FailTranscribe()).analyze(
+        VideoClip(tmp_path / "seg_00001.mp4", 5.0, 5.0)
+    )
+    assert len(out2.scoreboard) == 1 and out2.speech == []
+
+    class WarnTranscribe:
+        ffmpeg = "ffmpeg"
+
+        def transcribe(self, video, duration, start):
+            return [{"t": 0.0, "text": "", "error": "rate limit"}]
+
+    out3 = live.ScorebugSegments(Reader(), WarnTranscribe()).analyze(
+        VideoClip(tmp_path / "seg_00001.mp4", 5.0, 5.0)
+    )
+    assert out3.speech == [] and "rate limit" in capsys.readouterr().err
+
+    # 3) 비정규 파일명(seg_index ValueError)도 격리
+    out4 = live.ScorebugSegments(Reader(), WarnTranscribe()).analyze(
+        VideoClip(tmp_path / "odd.mp4", 5.0, 5.0)
+    )
+    assert len(out4.scoreboard) == 1 and out4.speech == []
+
+
+def test_run_survives_transient_errors_and_cancels_on_fatal_http(tmp_path):
+    """일시적 분석·5xx·URLError는 건너뛰고, 4xx(401/409/422)는 즉시 중단·잔여 future를 취소."""
+    import io
+    import threading
+    import urllib.error
+
+    live = _load("live_video")
+    from app.adapters.video.base import ClipAnalysis
+
+    for n in range(4):
+        (tmp_path / f"seg_{n:05d}.mp4").write_bytes(b"x")
+
+    class FlakyAnalyzer:
+        def analyze(self, clip):
+            if clip.path.name == "seg_00000.mp4":
+                raise subprocess.CalledProcessError(1, ["ffmpeg"])
+            return ClipAnalysis(events=[], speech=[], scoreboard=[{"t": clip.start + 1}])
+
+    class FlakyServer:
+        def __init__(self):
+            self.calls = 0
+
+        def post(self, path, body):
+            self.calls += 1
+            if self.calls == 1:
+                raise urllib.error.HTTPError(path, 503, "busy", {}, io.BytesIO(b""))
+            if self.calls == 2:
+                raise urllib.error.URLError("connection reset")
+            return {"new_situations": []}
+
+    logs = []
+    sent = live.run("L1", FlakyAnalyzer(), FlakyServer(), tmp_path, 5.0, None,
+                    workers=1, log=logs.append)
+    assert sent == 1
+    assert any("분석 실패" in m for m in logs)
+    assert any("전송 실패(HTTP 503)" in m for m in logs)
+    assert any("전송 실패:" in m for m in logs)
+
+    # 422·409 치명 오류 시 workers=1에서 대기 중 future를 실행 전에 취소한다
+    started = []
+    gate = threading.Event()
+
+    class SlowAnalyzer:
+        def analyze(self, clip):
+            started.append(clip.path.name)
+            if clip.path.name != "seg_00000.mp4":
+                gate.wait(timeout=2.0)
+            return ClipAnalysis(events=[], speech=[], scoreboard=[])
+
+    for fatal_code in (401, 409, 422):
+        started.clear()
+        gate.clear()
+
+        class FatalServer:
+            def post(self, path, body, _code=fatal_code):
+                raise urllib.error.HTTPError(path, _code, "fatal", {}, io.BytesIO(b""))
+
+        with pytest.raises(urllib.error.HTTPError) as ei:
+            live.run("L1", SlowAnalyzer(), FatalServer(), tmp_path, 5.0, None,
+                     workers=1, log=lambda m: None)
+        assert ei.value.code == fatal_code
+        # seg_00000 완료 직후 중단 → seg_00002·seg_00003은 취소되어 실행되지 않음
+        assert len(started) <= 2
+
+
+def test_segment_cmd_default_and_custom_crf():
+    live = _load("live_video")
+    cmd_def = live.segment_cmd("ffmpeg", "g.mp4", Path("out"), 5.0, 360, False)
+    assert cmd_def[cmd_def.index("-crf") + 1] == "30"
+    cmd = live.segment_cmd("ffmpeg", "g.mp4", Path("out"), 5.0, 1080, False, crf=24)
+    assert cmd[cmd.index("-crf") + 1] == "24"
+    assert cmd[cmd.index("-vf") + 1] == "scale=-2:1080"
