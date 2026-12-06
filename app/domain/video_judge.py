@@ -24,7 +24,7 @@ from typing import Optional
 
 from app.domain.balk_judge import BALK_WORDS, TYPE_LABELS, speech_type
 from app.domain.models import KIND_STATE, RelayEvent
-from app.domain.play_view import IN_PLAY, NO_PLAY, VIEW_UNKNOWN
+from app.domain.play_view import IN_PLAY, NO_PLAY, VIEW_UNKNOWN, resolve_pitch_view
 from app.domain.scorebug import (
     MAX_PITCH_COUNT,
     Reading,
@@ -202,8 +202,9 @@ SWING_K_SPELLINGS = ("스윙 선진", "스프링 섬지", "스프링 선든",
                      # '삼진으로'를 '삼제도로'·'3제도로'로(받아쓰기 전체 2026-11-26: 3건 모두 삼진)
                      "삼제도로", "3제도로")
 # 받아쓰기(Whisper)가 숫자로 적는 말 — '삼진'을 '3진'으로(2026-11-07 하이라이트 실측: "4타자 연속
-# 3진"). '3진루' 같은 말은 해설에 없다. '스윙 섬진', '고의사고를 해 주는 거죠'(준플레이오프 2차전)
-_ASR_WORDS = {"삼진": ("3진", "섬진", *STRIKEOUT_CALLS, *SWING_K_SPELLINGS),
+# 3진"). '3진루' 같은 말은 해설에 없다. '스윙 섬진', '바라보며 섭진'(4경기 5건 전부 실제 삼진),
+# '고의사고를 해 주는 거죠'(준플레이오프 2차전)
+_ASR_WORDS = {"삼진": ("3진", "섬진", "섭진", *STRIKEOUT_CALLS, *SWING_K_SPELLINGS),
               "고의사구": ("고의사고",), "태그업": ("탭업", "택업"),
               # '낫아웃'을 '랏아웃'·'넛 아웃'으로(2025 PO 4차전 노시환, 2025 PO 1차전 7회초)
               "낫아웃": ("랏아웃", "넛 아웃", "넛아웃"),
@@ -277,6 +278,7 @@ _HOMONYMS = {
     "홈런": ("홈런스타", "홈런더비", "홈런 더비", "홈런왕"),  # 광고·행사 자막(실측 '크보 홈런스타')
     "안타": ("안타깝", "안타까", "무안타"),  # '안타깝게 놓쳤네요'는 안타가 아니다(독립 리뷰)
     "섬진": ("섬진강",),  # 받아쓰기의 '삼진'(_ASR_WORDS) — 강 이름은 아니다
+    "섭진": ("섭진루", "섭진입", "섭진출"),  # '-섭' 선수명(손아섭) + 진루/진출 무공백 방지
     "도루 저지": ("도루 저지율",), "도루 실패": ("도루 실패율",),  # 통계 이야기(독립 리뷰)
 }
 # 체크스윙을 스윙으로 판정했다는 말 — 2스트라이크면 삼진이다(2025 준PO 4차전 2회초 3-2 비디오
@@ -521,7 +523,6 @@ def judge_transition(
         if (last is not None and last.kind == IN_PLAY and seen - last.t <= BOARD_LAG_SEC
                 and not any(c.kind == PITCH_SEEN and last.t < c.t <= tr.t for c in cues)):
             first_seen, talk_from = last, last.t - ASR_LEAD
-    piece = _piece_sec(cues)
     next_view = (min((c.t for c in cues if c.kind in (IN_PLAY, NO_PLAY, VIEW_UNKNOWN)
                       and first_seen.t < c.t <= tr.t), default=tr.t)
                  if first_seen is not None else tr.t)
@@ -610,9 +611,31 @@ def judge_transition(
             seen = {"observed": OBSERVED_TAG_ON_SAFE} if _has(near, "slide_tag") else {}
             return make("steal", "steal", 0.5, [steal_cue, _speech(near, "도루")],
                         base=single_runner_advance(b, a), **seen)
-        double = advanced_all_one_base(b, a) and not same_count and sum(b) >= 2
-        if double and steal_cue and not _speech(near, "폭투", "포일"):  # 더블스틸 — 투구가 있었다
-            return make("steal", "steal", 0.5, [steal_cue, _speech(near, "도루")], double=True)
+        # 더블스틸 — 점수판이 카운트를 먼저 바꾸고 주자를 뒤에 옮겨 same_count일 때도
+        # 이 전이 범위의 슬라이딩 또는 실제 도루 해설(예고·비명시 폭투 제외)이 있으면 더블스틸이다
+        double = advanced_all_one_base(b, a) and sum(b) >= 2
+        if double and not _speech(near, "폭투", "포일"):
+            if not same_count:
+                ds_cue = steal_cue
+            elif any(w in c.text for c in near if c.kind == "speech"
+                     for w in ("뒤로 빠", "공이 빠")):
+                ds_cue = None
+            else:
+                ds_slide = next((c for c in near if c.kind == "slide" and c.t > tr.before.t), None)
+                ds_said = next(
+                    (c for c in near if c.kind == "speech" and _speech([c], "도루") is not None
+                     and not any(w in c.text for w in NOT_STEAL_CALL)),
+                    None,
+                )
+                ds_cue = ds_slide or ds_said or _late_board_slide(tr, cues)
+            if ds_cue is not None:
+                ds_word = next(
+                    (c for c in near if c.kind == "speech" and _speech([c], "도루") is not None
+                     and not any(w in c.text for w in NOT_STEAL_CALL)),
+                    None,
+                )
+                extra = {"same_count_double": True} if same_count else {}
+                return make("steal", "steal", 0.5, [ds_cue, ds_word], double=True, **extra)
         # 폭투·포일(9.13)은 투구가 있었다 — 카운트가 그대로면(점수판이 늦게 바뀐 경우) 확신을 낮춘다
         prior = 0.4 if same_count else 0.5
         wp = _speech(near, "폭투")
@@ -734,18 +757,26 @@ def judge_transition(
             return None
     if tr.outs_made == 1 and tr.runs >= 1 and tr.before.outs <= 1:  # 9.08(d) 2아웃 전
         # 직전 상태가 보인 뒤 ~ 새 상태가 보인 뒤 6초의 강한 말(희생플라이·태그업) — 늦게 반영된
-        # 득점을 합친 전이는 새 상태가 아웃보다 뒤에 보였다(PO 2차전). 앞 플레이 '태그업'은 안 본다
-        told = [c for c in cues if tr.before.t < c.t <= max(tr.t, tr.after.t) + CUE_AFTER]
+        # 득점을 합친 전이는 새 상태가 아웃보다 뒤에 보였다(PO 2차전). 앞 플레이 '태그업'은 안 본다.
+        # 점수판이 타구 직후(BOARD_LAG_SEC) 직전 카운트를 재판독(_lag_in_play, view 없음)한 경우에
+        # 한해, 그 지연 타구와 직전 상태를 함께 덮는 고정 ASR_LEAD(10초) 조각만 허용한다(독립 리뷰)
+        lag_play = None if view is not None else _lag_in_play(cues, tr)
+        sf_play = in_play or lag_play
+        told = [c for c in cues if c.t <= max(tr.t, tr.after.t) + CUE_AFTER
+                and (c.t > tr.before.t
+                     or (lag_play is not None and c.t <= lag_play.t < c.t + ASR_LEAD
+                         and c.t + ASR_LEAD > tr.before.t))]
         sf = (_has(near, "deep_fly") or _speech(near, *SF_WORDS) or _speech(between, *SF_WORDS)
-              or _speech(told, *SF_STRONG) or (b[2] and _outfield_catch(near)))
+              or _speech(told, *SF_STRONG)
+              or (b[2] and (_outfield_catch(near) or _outfield_catch(told))))
         if sf:
             return make("result", "sac_fly", 0.5, [sf])
         # 만루에서 3루 주자만 들어오고 1·2루 주자가 그대로 — 땅볼이면 주자 모두 포스로 뛴다(타자가
         # 1루에서 아웃이면 '주자 셋 진루' 011, 2루 포스아웃이면 101). 공이 잡혔고 3루 주자가
         # 태그업했다. 1·3루는 '2루 포스아웃 + 타자 1루 + 득점'(야수선택)과 모양이 같아 안 본다
         held = b == (True, True, True) and a == (True, True, False) and tr.runs == 1
-        if held and in_play and not tr.half_change and one_play(tr):
-            return make("result", "sac_fly", 0.4, [in_play], shape=True)
+        if held and sf_play and not tr.half_change and one_play(tr):
+            return make("result", "sac_fly", 0.4, [sf_play], shape=True)
     if tr.outs_made == 1 and b == a and not tr.half_change:
         iff = _speech(near, "인필드플라이", "인필드 플라이") or _has(near, "infield_popup")
         if iff and b[0] and b[1] and tr.before.outs <= 1:  # 5.09(a)(5) 무사·1사 1·2루/만루
@@ -763,13 +794,42 @@ def judge_transition(
         same_pitch = (took is not None and in_play is not None and took.t <= in_play.t
                       and not any(c.kind == PITCH_SEEN and took.t < c.t < in_play.t
                                   for c in cues))
-        played = None if same_pitch else in_play
-        walk_speech = None if played or _lag_in_play(cues, tr) or not forced else (
-            _walk_speech(near, tr.runs, tr.before.strikes) or _has(near, "ball_four"))
         swung = _swung_last_pitch(near, tr.t, tr.before.t)
-        batted = _has(near, "contact") or swung or played
         hbp_cue = _has(near, "hit_by_pitch") if forced else None
         hbp_speech = _hbp_speech(near, tr.runs) if forced else None
+        # 3볼에서 1루 주자가 밀려 가는 장면이 점수판 갱신 도중 넓은 화면(in_play.t > tr.t,
+        # _in_progress_view)으로 잡혔고, 배트를 휘두르지 않았으며(not swung, not contact)
+        # 사구 단서가 없고 현재 투구 순간(pitch_t)을 덮는 이 타석 해설(tr.before.t 이후,
+        # tr.t 뒤 조각은 다음 타석 투구 전만)이 타구·안타 말 없이 볼넷을 명시했으면 볼넷이다
+        wide_walk = None
+        if (in_play is not None and in_play.t > tr.t and not same_pitch
+                and forced and b[0] and tr.before.balls == 3
+                and not swung and not _has(near, "contact") and not _lag_in_play(cues, tr)
+                and hbp_cue is None and hbp_speech is None):
+            pitch_t = max(
+                (p.t for p in cues if p.kind == PITCH_SEEN and tr.before.t < p.t <= in_play.t),
+                default=tr.before.t,
+            )
+            strict_pa = [
+                c for c in near if c.kind == "speech"
+                and tr.before.t <= c.t <= tr.t + CUE_AFTER
+                and c.t + piece > pitch_t
+                and not (c.t > tr.t and any(
+                    p.kind in (PITCH_SEEN, VIEW_START) and tr.t < p.t < c.t + piece
+                    for p in cues
+                ))
+            ]
+            cand_w = _walk_speech(strict_pa, tr.runs, tr.before.strikes)
+            if (cand_w is not None
+                    and not any(w in cand_w.text for w in NOT_WALK_CALL)
+                    and _hit_said(strict_pa) is None
+                    and not any(HIT_BODY.search(c.text) for c in strict_pa)
+                    and not any(w in c.text for c in strict_pa for w in NOT_WALK_PLAY)):
+                wide_walk = cand_w
+        played = None if (same_pitch or wide_walk is not None) else in_play
+        walk_speech = None if played or _lag_in_play(cues, tr) or not forced else (
+            wide_walk or _walk_speech(near, tr.runs, tr.before.strikes) or _has(near, "ball_four"))
+        batted = _has(near, "contact") or swung or played
         # 연속 4사구(볼넷 직후 다음 타자 사구)·이닝 요약('볼넷 2개, 몸에 맞는 공 1')에서
         # 서로 다른 조각에 이 타석 범위의 볼넷 말이 사구 말보다 먼저 나오고, 사구 말이 새 상태
         # 이후이거나 다음 타석 투구를 덮는 조각이면 3볼 볼넷이 우선한다 — 앞 타자 볼넷이 뒤 타자
@@ -777,8 +837,8 @@ def judge_transition(
         # (독립 리뷰: 먼저 타석 범위로 거른 뒤 매칭, 경고·가정 표현과 투구 내 실제 3볼 사구 보호)
         pa_near = [c for c in near if c.t >= tr.before.t - ASR_LEAD]
         walk_in_pa = None if played or _lag_in_play(cues, tr) or not forced else (
-            _walk_speech(pa_near, tr.runs, tr.before.strikes) or _has(near, "ball_four"))
-        piece = _piece_sec(cues)
+            wide_walk or _walk_speech(pa_near, tr.runs, tr.before.strikes)
+            or _has(near, "ball_four"))
         next_pa_hbp = hbp_speech is not None and (
             hbp_speech.t >= tr.t
             or any(c.kind in (PITCH_SEEN, VIEW_START)
@@ -973,6 +1033,21 @@ HIT_THROUGH = re.compile(
     r"|(?:(?:[좌우오5]중|중|[123유][,·\s]*[23유])[간강]|내야|내안|내열)[을를]?\s*"
     r"(?:(?:완벽하게|완전히)\s*)?갈라(?:놓[았습]|놨|냅|냈|집|졌|지[고며])"
 )
+# 내야·외야 사이를 빠져나가는 타구 및 외야수 앞에 떨어지는 안타 묘사 —
+# 범용 '[123]루' 대신 타구 통과 위치만 허용하고 실책·포구·파울 문맥을 문장 단위로 배제한다
+HIT_PASS_THROUGH = re.compile(
+    r"(?:센터|중견|좌익|우익|[좌우오5]중간|유격수?|내야|내안|내열"
+    r"|[123유][,·\s]*[23유]간|[123]루간|일리간|[123]루수?\s*(?:옆|사이))"
+    r"[^.!?]{0,10}빠져나(?:가|갑|갔)"
+)
+HIT_DROP_FRONT = re.compile(
+    r"(?:[좌우오]익수|[중준]견수)\s*앞에?\s*떨어(?:집|졌|지는)"
+)
+NOT_HIT_PASS = (
+    "글러브", "다리", "가랑이", "미트", "발 밑", "발밑", "발 사이", "발에 맞",
+    "송구", "견제", "위기", "파울", "실책", "에러", "악송구", "실수",
+)
+NOT_HIT_DROP = (*CATCH_WORDS, "캐치", "파울", "줄 알", "듯", "뻔")
 
 
 # 주자가 뛰었다는 말 — '도루' 낱말 없이 도루를 전한다(2025 플레이오프 3차전 4회초 '달리고. 던지지
@@ -989,20 +1064,50 @@ RUNNER_GO = re.compile(STEAL_RUN.pattern + r"|주자[가는]?\s*[뜁뜹]니다")
 # 낱말이라 _speech 호출에 바로 적지 않는다 — 규칙 카탈로그(scripts/build_rules_catalog.py)가
 # '알아듣는 말'로 센다
 NOT_STEAL_RUN = ("견제", "악송구", "실책", "뒤로 빠", "공이 빠")
+# same_count 더블스틸에서 '도루 조심/경계' 같은 예고·가정 멘트 제외
+NOT_STEAL_CALL = ("조심", "경계", "주의", "견제", "가능성", "시도할")
 # 무사·1사 득점 적시타 분기에서 안타가 아닌 득점 말을 거르는 낱말 — 규칙 카탈로그 오염 방지
 NOT_HIT_WORDS = ("폭투", "포일", "실책", "태그업", "번트", "스퀴즈", "악송구", "에러")
 # 3볼 사구에서 투구 전 볼넷 경고·가정 멘트를 볼넷 콜로 보지 않기 위한 제외 낱말(독립 리뷰)
 NOT_WALK_CALL = ("주면", "위기", "조심", "피해")
+# 3볼 주자 이동 넓은 화면 볼넷 보완 시 실제 타구/번트/내야 플레이 묘사가 섞인 조각 제외
+NOT_WALK_PLAY = (
+    "타구", "땅볼", "뜬공", "라인드라이브", "내야", "외야",
+    "번트", "쳤", "때렸", "송구", "세이프", "실책", "에러",
+)
 
 
 def _steal_said(cues: Sequence[Cue]) -> Optional[Cue]:
     return next((c for c in cues if c.kind == "speech" and STEAL_RUN.search(c.text)), None)
 
 
+def _sentence_bounds(text: str, pos: int) -> tuple[int, int]:
+    """`pos`가 속한 문장(마침표·느낌표·물음표 경계)의 `(lo, hi)` 인덱스."""
+    lo = max(text.rfind(sep, 0, pos) for sep in (".", "!", "?")) + 1
+    ends = [idx for sep in (".", "!", "?") for idx in (text.find(sep, pos),) if idx != -1]
+    hi = min(ends) if ends else len(text)
+    return lo, hi
+
+
 def _hit_said(cues: Sequence[Cue]) -> Optional[Cue]:
-    """해설이 안타라고 했나 — 안타 낱말 또는 '내야를 관통' 같은 안타 묘사."""
-    return _speech(cues, *HIT_WORDS) or next(
-        (c for c in cues if c.kind == "speech" and HIT_THROUGH.search(c.text)), None)
+    """해설이 안타라고 했나 — 안타 낱말 또는 관통·빠져나감·외야수 앞 떨어짐 묘사."""
+    found = _speech(cues, *HIT_WORDS)
+    if found is not None:
+        return found
+    for c in cues:
+        if c.kind != "speech":
+            continue
+        if HIT_THROUGH.search(c.text):
+            return c
+        for m_pass in HIT_PASS_THROUGH.finditer(c.text):
+            lo, hi = _sentence_bounds(c.text, m_pass.start())
+            if not any(w in c.text[lo:hi] for w in NOT_HIT_PASS):
+                return c
+        for m_drop in HIT_DROP_FRONT.finditer(c.text):
+            _, hi = _sentence_bounds(c.text, m_drop.start())
+            if not any(w in c.text[m_drop.end():hi] for w in NOT_HIT_DROP):
+                return c
+    return None
 # 점수판이 타구보다 늦게 바뀌는 시간 — 주자가 홈을 밟을 때까지 직전 상태가 남는다(2025 플레이오프
 # 2차전 3회초: 295.4초 적시타 뒤 298.5초 판독도 직전 상태)
 BOARD_LAG_SEC = 5.0
@@ -1119,6 +1224,7 @@ def _merge_split(trs: Sequence[Transition], cues: Sequence[Cue]) -> list[Transit
     아웃의 마지막 공이 맞아 나갔을 때만(삼진 뒤 다음 타자 초구 폭투 득점과 가른다), 득점 쪽 해설에
     폭투·포일·보크·도루가 없을 때만 합친다(독립 리뷰 재현).
     """
+    has_pose = any(c.kind in (IN_PLAY, NO_PLAY, VIEW_UNKNOWN, PITCH_SEEN) for c in cues)
     out: list[Transition] = []
     for tr in trs:
         prev = out[-1] if out else None
@@ -1144,11 +1250,26 @@ def _merge_split(trs: Sequence[Transition], cues: Sequence[Cue]) -> list[Transit
             and tr.runs == 1  # 둘 이상이면 뒤 타자의 타점이 섞였다(독립 리뷰)
         )
         if late_run and prev is not None:
-            said = [c for c in _near(cues, prev.t) if prev.before.t < c.t < tr.t]
-            view = _pitch_view(cues, prev)
+            pv = _pitch_view(cues, prev)
+            lag_v = None if pv is not None else _lag_in_play(cues, prev)
+            view = pv or lag_v
+            # 지연 판독 타구(_lag_in_play)일 때만 그 타구와 직전 상태를 덮는 고정 ASR_LEAD 조각 허용
+            said = [c for c in _near(cues, prev.t)
+                    if c.t < tr.t and (
+                        c.t > prev.before.t
+                        or (lag_v is not None and c.t <= lag_v.t < c.t + ASR_LEAD
+                            and c.t + ASR_LEAD > prev.before.t))]
+            # '태그업하지 못/태그업 못' 부정 문맥과 다음 타석 적시타 개입은 차단(독립 리뷰)
+            no_tag = any("태그업하지 못" in c.text or "태그업 못" in c.text
+                         for c in said if c.kind == "speech")
+            next_hit = (
+                any(c.kind == IN_PLAY and prev.t < c.t <= tr.t for c in cues)
+                and _hit_said([c for c in cues if prev.t < c.t <= tr.t]) is not None
+            )
             # 잡았다는 말만으로는 주자가 3루에 묶였을 수도 있다 — 들어왔다는 말까지 있어야 한다
-            sf = _speech(said, *SF_STRONG) or (
-                _outfield_catch(said) and _speech(said, *SCORED_WORDS))
+            sf = None if (no_tag or next_hit) else (
+                _speech(said, *SF_STRONG)
+                or (_outfield_catch(said) and _speech(said, *SCORED_WORDS)))
             if sf and view is not None and view.kind == IN_PLAY:
                 bot = prev.after.half == "bot"
                 kept = (prev.after.bases[0], prev.after.bases[1], False)
@@ -1171,7 +1292,7 @@ def _merge_split(trs: Sequence[Transition], cues: Sequence[Cue]) -> list[Transit
             split = held or (same and not pitched and not moved
                              and _tagged_up(tr.before.bases, tr.after.bases))
         if split and prev is not None:
-            view = _pitch_view(cues, prev)
+            view = _pitch_view(cues, prev) or _lag_in_play(cues, prev)
             other = _speech(_near(cues, tr.t), "폭투", "포일", "보크", "도루", "홈스틸")
             # 그 타석의 투구 화면이 아예 없으면(다른 각도로만 보여 줌) 공이 맞아 나갔는지 모른다 —
             # 해설이 희생플라이·태그업을 말했을 때만(준플레이오프 2차전 7회말 '3루 주자 태그업 …
@@ -1210,13 +1331,34 @@ def _merge_split(trs: Sequence[Transition], cues: Sequence[Cue]) -> list[Transit
         lost = prev is not None and tr.t - prev.t <= LOST_RUNNER_SEC and prev.count_reset and (
             not moved) and (
             prev.outs_made + prev.runs + prev.runners_after < prev.runners_before + 1)
+        # 1루 주자가 있던 병살 상황에서 1차 아웃 뒤 투구·도루·견제 없이 2차 아웃과 함께 주자가
+        # 줄었으면, 다음 타자 카운트가 먼저 올라왔어도(예: 0-0 → 2-1) 같은 병살의 두 번째 아웃이다.
+        # 앞 타자 삼진+다음 초구 도루실패·무관절 영상 오합병을 막기 위해 prev IN_PLAY(또는 dp_said),
+        # 사이 PITCH_SEEN/VIEW_START 부재, 도루/견제 단서 부재, 무관절 시 dp_said 필수를 강제한다
+        prev_pv = _pitch_view(cues, prev) if prev is not None else None
+        prev_view = prev_pv or (_lag_in_play(cues, prev) if prev is not None else None)
+        prev_in_play = prev_view is not None and prev_view.kind == IN_PLAY
+        tr_pitch = prev is not None and any(
+            c.kind in (PITCH_SEEN, VIEW_START) and prev.t < c.t <= tr.t for c in cues)
+        tr_moved = prev is not None and (
+            any(c.kind in ("slide", "slide_tag", "pickoff_throw")
+                and prev.t < c.t <= tr.t for c in cues)
+            or _speech(_near(cues, tr.t), "도루", "견제", "주루사") is not None)
+        dp_runner_out = (
+            prev is not None and prev.before.bases[0] and prev.after.bases[0]
+            and tr.runners_after < tr.runners_before
+            and (tr.t - prev.t <= OUTS_SPLIT_SEC or dp_said)
+            and (prev_in_play or dp_said)
+            and (has_pose or dp_said)
+            and not tr_pitch and not tr_moved
+        )
         outs_split = (
             prev is not None and (tr.t - prev.t <= OUTS_SPLIT_SEC or dp_said or lost)
             and not pitched
             and prev.outs_made == 1 and prev.runs == 0 and not prev.half_change
             and tr.outs_made >= 1 and tr.runs == 0
             and (tr.half_change or (tr.before.balls, tr.before.strikes)
-                 == (tr.after.balls, tr.after.strikes))
+                 == (tr.after.balls, tr.after.strikes) or dp_runner_out)
         )
         if outs_split and prev is not None:
             out[-1] = Transition(t=prev.t, before=prev.before, after=tr.after,
@@ -1574,6 +1716,33 @@ def _apply_k_marks(judged: list[Judgment], cues: Sequence[Cue], stable: Sequence
                                for c in cues)
                    and not any(c.kind in (PITCH_SEEN, NO_PLAY, VIEW_UNKNOWN) and m.t < c.t < j.t
                                for c in cues)]
+            if (not lag and viewed and basis is not None and basis.strikes == 0
+                    and m.t - basis.t <= K_MARK_JUMP_SEC):
+                # 2사 0-0 직전 판독에서 2스트라이크를 못 읽고 3아웃(바로 다음 반 이닝 교체)으로
+                # 끝난 삼진은 다음 이닝 점수판이 K_MARK_BAR(4초)보다 늦게 뜬다 — 오래되지 않은
+                # basis·바로 다음 반 이닝·K와 시간 인접한 NO_PLAY·이후 무투구일 때만 승격한다
+                m0 = _mark_start(cues, m)
+                for i, j in enumerate(judged):
+                    if i in used or j.code != "out" or j.transition is None:
+                        continue
+                    tr = j.transition
+                    b_r, a_r = tr.before, tr.after
+                    nxt = ((b_r.inning, "bot") if b_r.half == "top"
+                           else (b_r.inning + 1, "top"))
+                    end_half = (
+                        (a_r.inning, a_r.half) == nxt
+                        or ((a_r.inning, a_r.half) == (b_r.inning, b_r.half) and a_r.outs == 3)
+                    )
+                    if not (tr.half_change and end_half and tr.outs_made == 1 and not tr.runs
+                            and b_r.t + K_MARK_LAG < m0 <= j.t <= m.t + K_MARK_JUMP_SEC):
+                        continue
+                    v = _pitch_view(cues, tr)
+                    if (v is not None and v.kind == NO_PLAY
+                            and m0 - K_MARK_SEC <= v.t <= m.t + K_MARK_OWN_VIEW
+                            and not any(c.kind == IN_PLAY and b_r.t < c.t <= j.t for c in cues)
+                            and not any(c.kind in (PITCH_SEEN, NO_PLAY, VIEW_UNKNOWN)
+                                        and m.t + K_MARK_OWN_VIEW < c.t <= j.t for c in cues)):
+                        lag.append(i)
             if lag:
                 i = lag[-1]
                 used.add(i)
@@ -1823,7 +1992,7 @@ def _pitch_count_changes(
         min_st = min((s.inning for s in st_half), default=1)
         max_st = max((s.inning for s in st_half), default=max_inning)
         max_st_t = max((s.t for s in st_half), default=-1e9)
-        cand = []
+        cand: list[Reading] = []
         for r in raw:
             if r.half != half:
                 continue
@@ -1833,18 +2002,33 @@ def _pitch_count_changes(
                 hi = max_st + 2 if r.t > max_st_t else max_st
                 if not (min_st <= r.inning <= hi):
                     continue
+            if cand and r.t == cand[-1].t:  # 동일 시각 중복 판독은 1장만
+                if r.inning == cand[-1].inning:
+                    cand[-1] = r
+                else:
+                    prev_c = cand[-2].inning if len(cand) >= 2 else None
+                    keep_prev = prev_c is not None and (
+                        cand[-1].inning == prev_c or r.inning < prev_c <= cand[-1].inning
+                    )
+                    if not keep_prev:
+                        cand[-1] = r
+                continue
             cand.append(r)
-        # 앞뒤 판독이 같은 이닝인데 가운데 1장만 다른 이닝이면(2회→5회 1장→2회) 이닝 오독으로 제거
+        # 앞뒤가 같은 이닝인 1장 오독(2→5→2)뿐 아니라, 시작·이닝 경계의 1장 상향 이닝 오독
+        # (7→6→6, 5→7→6→6)이 뒤 정상 이닝 블록을 통째로 역행 제거하는 것을 막는다.
+        # 단, 뒤 2장이 이미 지나온 과거 이닝(next_in < prev_in)이면 정상 진입 판독을 유지한다
         cleaned: list[Reading] = []
         for idx, r in enumerate(cand):
-            prev_in = cand[idx - 1].inning if idx > 0 else None
+            prev_in = cleaned[-1].inning if cleaned else None
             next_in = cand[idx + 1].inning if idx + 1 < len(cand) else None
+            next2_in = cand[idx + 2].inning if idx + 2 < len(cand) else None
             if prev_in is not None and next_in is not None and prev_in == next_in != r.inning:
                 continue
-            if cleaned and r.inning < cleaned[-1].inning:
+            if (prev_in != r.inning and next_in is not None and next2_in is not None
+                    and r.inning > next_in and next_in == next2_in
+                    and (prev_in is None or next_in >= prev_in)):
                 continue
-            if cleaned and r.t == cleaned[-1].t:  # 동일 시각 중복 판독은 1장만
-                cleaned[-1] = r
+            if cleaned and r.inning < cleaned[-1].inning:
                 continue
             cleaned.append(r)
         by_half[half] = cleaned
@@ -2227,8 +2411,17 @@ def _check_play(j: Judgment, v: Judgment, said: set[str]) -> Judgment:
     # 카운트 누락 시 영상만으로 4사구(walk/hbp)를 추정한 판정(inferred=True)은
     # 같은 4사구 해설 정제(walk↔hbp) 및 몸 맞음 충돌 보류(reach)를 허용한다(독립 리뷰)
     inferred_bb = bool(v.detail.get("inferred")) and v.code in ("walk", "hbp")
+    # same_count 보크 모양에서 슬라이딩만으로 낸 영상 더블스틸이 해설 '보크'와 만나면 보크 정제 허용
+    same_cnt_ds = bool(v.detail.get("same_count_double")) and v.code == "steal"
     if v.code in GENERIC_CODES or v.confidence < MIN_CONFIDENCE:
         if v.code == j.code:
+            j.detail["check"] = CHECK_VIDEO_ONLY
+        else:
+            j.detail.update(check=CHECK_REFINED, video_code=v.code)
+    elif same_cnt_ds and j.code != v.code and (
+            (j.code in ("balk", "wild_pitch", "passed_ball") and _agrees(j.code, said))
+            or (j.code == "balk" and j.confidence < MIN_CONFIDENCE and not said)):
+        if j.confidence < MIN_CONFIDENCE and not said:
             j.detail["check"] = CHECK_VIDEO_ONLY
         else:
             j.detail.update(check=CHECK_REFINED, video_code=v.code)
@@ -2571,11 +2764,27 @@ def pose_cues(pose: dict) -> list[Cue]:
             kind = "swing" if s["swing"] else "no_swing"
             cues.append(Cue(float(s["t"]), kind, POSE_TAG + POSE_TEXT[kind]))
         if "t1" in s:  # 투구 화면이 끝난 때 — 못 가른 투구도 남겨 앞 공 화면을 대신 쓰지 않는다
-            view = s.get("view") if s.get("view") in (IN_PLAY, NO_PLAY) else VIEW_UNKNOWN
-            cues.append(Cue(float(s["t1"]), view, POSE_TAG + POSE_TEXT[view]))
-            cues.append(Cue(float(s["t"]), PITCH_SEEN, POSE_TAG + POSE_TEXT[PITCH_SEEN]))
-            if "t0" in s:
-                cues.append(Cue(float(s["t0"]), VIEW_START, POSE_TAG + POSE_TEXT[VIEW_START]))
+            t_pitch = float(s["t"])
+            t1 = float(s["t1"])
+            t0 = float(s["t0"]) if s.get("t0") is not None else None
+            has_view = "view" in s
+            raw_view = s.get("view") if s.get("view") in (IN_PLAY, NO_PLAY) else None
+            if has_view:
+                resolved = resolve_pitch_view(raw_view, t0, t_pitch, t1)
+            else:
+                # play_view 미실행 스윙("view" 키 부재)은 IN_PLAY 가능성을 열어 4.0s 기준만 적용
+                cand = resolve_pitch_view(IN_PLAY, t0, t_pitch, t1)
+                resolved = NO_PLAY if cand == NO_PLAY else None
+            view = resolved if resolved in (IN_PLAY, NO_PLAY) else VIEW_UNKNOWN
+            desc = (
+                "투구 화면 유지 — 공이 안 맞음"
+                if view == NO_PLAY and raw_view != NO_PLAY
+                else POSE_TEXT[view]
+            )
+            cues.append(Cue(t1, view, POSE_TAG + desc))
+            cues.append(Cue(t_pitch, PITCH_SEEN, POSE_TAG + POSE_TEXT[PITCH_SEEN]))
+            if t0 is not None:
+                cues.append(Cue(t0, VIEW_START, POSE_TAG + POSE_TEXT[VIEW_START]))
     return cues
 
 

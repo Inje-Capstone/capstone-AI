@@ -94,6 +94,7 @@ def build(
             "away_team": meta["away_team"], "home_team": meta["home_team"],
             "has_video": True, "video_duration_sec": int(last), "relay_video_offset_sec": 0,
             "context": meta.get("context") or {},
+            **({"video_url": meta["video_url"]} if meta.get("video_url") else {}),
         },
         "events": [e.model_dump() for e in events],
     }
@@ -132,6 +133,11 @@ def main() -> int:
                         help="영상 t − 데이터 t (초). 생략하면 스냅샷의 추정값")
     parser.add_argument("--no-data", action="store_true", help="경기 데이터를 붙이지 않는다")
     parser.add_argument("--out-dir", type=Path, default=None)
+    parser.add_argument("--video-url", default="",
+                        help="시청 화면이 재생할 원본 영상 주소(공식 채널 유튜브 등)"
+                             " — 영상 파일은 올리지 않는다")
+    parser.add_argument("--duration", type=int, default=0,
+                        help="영상 길이(초). 생략하면 마지막 점수판 판독 시각")
     args = parser.parse_args()
 
     settings = get_settings()
@@ -149,6 +155,8 @@ def main() -> int:
             meta[f"{key}_team"] = getattr(args, key)
     meta.setdefault("date", args.date)
     meta.setdefault("stadium", args.stadium)
+    if args.video_url:
+        meta["video_url"] = args.video_url
     if not meta.get("away_team") or not meta.get("home_team"):
         raise SystemExit("팀 이름을 모른다 — --away/--home을 준다")
 
@@ -159,7 +167,9 @@ def main() -> int:
     if data is not None and offset is None:
         print("데이터는 있지만 영상↔데이터 오프셋을 모른다 — 선수·구종 없이 만든다 (--offset)")
     feed = build(args.game_id, snap, meta, args.min_confidence, data, offset)
-    out = (args.out_dir or settings.fixture_dir) / f"video_{args.game_id}.json"
+    if args.duration:
+        feed["game"]["video_duration_sec"] = args.duration
+    out =(args.out_dir or settings.fixture_dir) / f"video_{args.game_id}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(feed, ensure_ascii=False, indent=1), encoding="utf-8")
     a = feed["analysis"]

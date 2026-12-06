@@ -9,6 +9,69 @@
 
 ---
 
+## 2026-12-03 (첫째)
+
+**과적합 감사(어휘 추가 동결) 및 투구 화면 유지 시간 물리 신호(`resolve_pitch_view`) 도입 (PR #25, `23cf6c0`)** (`feat/play-view-pitch-hold-physics`).
+
+- **과적합 감사(1단계)**:
+  - 전수 ASR 스캔 결과 `_ASR_WORDS` 81개 변형 중 69개가 0~1경기 이하 출현 → 향후 개별 경기용 어휘·특수 예외 추가를 전면 동결하고, 방송사·해설에 무관한 물리 신호·야구 수학 원리만 고도화하기로 확정했다.
+  - 기각 실측: `synthesize_pixel_readings()`의 이닝/득점 경계 카운트 확장 가설은 19편 실측에서 `full 699 → 697 (+0/-2)` 회귀(구간 내 점수 변화에 옛 점수 오부착)가 확인되어 즉시 기각했다.
+- **방송 카메라 물리 원리 `resolve_pitch_view()` (`app/domain/play_view.py`, `app/domain/video_judge.py`)**:
+  - 40경기 791투구 실측: 실제 타구 551건 중 98.7%가 투구 후 2.5초 미만 내 넓은 카메라로 컷 전환하며, 단일 투구 샷(`<= 10.0s`)·정상 와인드업(`>= 1.0s`) 조건에서 `hold >= 4.0s` 인플레이 타구는 **0/551 (0.0%)**이었다.
+  - 단일 투구 샷·정상 와인드업 뒤 정면 투구 카메라가 **3.0초 이상 유지**되면 미판정(`None`/`VIEW_UNKNOWN`)을 `NO_PLAY`로, **4.0초 이상 유지**되면 후속 컷(다음 타석/교대 넓은 화면)의 `IN_PLAY` 오분류도 `NO_PLAY`로 보정한다(`pose_cues()` 멱등 적용, 스냅샷 원시 `s["view"]` 계약 보존, `"view"` 키 미존재 스윙은 정보 단조성을 위해 4.0초 override만 적용, 보정 근거 `"투구 화면 유지 — 공이 안 맞음"` 분리).
+- **정량 검증 (어휘·예외 0건 추가, 40경기 전수 회귀 0)**:
+  - 저장 v7 27세트(1,199칸): `full 1,138 → 1,140 (+2, reg=0)`, **`no_asr 1,045 → 1,050 (+5, reg=0)`**, `no_pose 969 (reg=0)`, `sb_only 889 (reg=0)`.
+  - 결합 기준 v7: **`full 1,147/1,199 (95.66%, 헛판정 12)`**, **`no_asr 1,066/1,199 (88.91%)`**, `no_pose 975/1,199 (81.32%)`, `sb_only 891/1,199 (74.31%)`.
+  - 사후 참고 4편(189칸): `full 169 → 170 (89.95%, +1/reg=0)`, **`no_asr 159 → 161 (85.19%, +2/reg=0)`** (무수정 1회 블라인드 공식 성적 4편 합 `161/189 = 85.19%`는 별도 보존).
+  - 40경기 `IN_PLAY` 859건 전수 감사: 보정된 4건 모두 실제 비타구(번트 파울 1·볼넷 2·삼진 1), 실제 타구 오보정 **0건**.
+  - 적대적 독립 리뷰 P1 2·P2 4 전량 반영 및 최종 PASS, 테스트 **826개**, ruff clean.
+
+---
+
+## 2026-12-02 (열셋째)
+
+**TVING·MBC 스포츠+ 등 4종 `pitch_crop` 확장 + 5대 중계 `v3` 투수 교체 실측(PR #23) 및 더블스틸·안타 묘사·3볼 볼넷 일반화(PR #24)** (`feat/pitch-crop-tving-and-regular`, `fix/double-steal-walk-reach-generalization`).
+
+- **4종 `pitch_crop` 확장 및 시작 이닝 오독 방어 (PR #23, `d84ff92`)**:
+  - `tving_postseason.json`, `mbc_sports_plus.json`, `sbs_postseason_box.json`, `kbo_topleft_box.json` 4개 레이아웃에 실영상 크롭 눈 확인을 거친 `pitch_crop`을 추가해 총 7개 주요 KBO 중계사 레이아웃에서 `--read-prompt v3`를 지원한다(v1/v2·`_thumbs` 100% 불변).
+  - `_pitch_count_changes()`에서 MBC 스포츠+ 실영상(`T93FGIYBM8E`) 첫 장 1장 상향 이닝 오독(`720s 7bot 91`)이 뒤 `6bot 91→102→10` 16장을 통째로 역행 제거하던 결함을 시작·이닝 경계 1장 상향 스파이크 필터(`next_in == next2_in < r.inning` 및 `next_in >= prev_in`)와 동일 시각 이닝 충돌 보호로 수정했다.
+  - **5대 중계 `v3` 투수 교체 실측 합계 (오탐 0건)**:
+    - SBS(`d4gSvm9vebQ` 0~600s): 해설 2 → **v3 4건** (`confirmed` 2, `video_only` 2)
+    - KBS(`3-1AJtI6rP0` 350~922s): 해설 1 → **v3 5건** (`confirmed` 1, `video_only` 4)
+    - MBC(`f1i0GEv-LxY` 600~1200s): 해설 0 → **v3 5건** (`video_only` 5)
+    - TVING(`luegoydhdxE` 600~1200s, 98요청 실패 0): 해설 4 → **v3 4건** (`confirmed` 2 `84→8`·`11→5`, `speech_only` 2, 구속 145 스파이크 자동 차단)
+    - MBC 스포츠+(`T93FGIYBM8E` 500~1050s, 161요청 실패 0): 해설 1 → **v3 5건** (`confirmed` 1 `102→10`, `video_only` 4 `87→3`·`10→5`·`13→5`·`10→5`, 의심 프레임 13장 눈 확인 100% 실제 교체)
+    - **5대 중계 합계: 기존 해설만 8건 → v3 결합 23건 (2.88배 향상, 교차 확증 6건 · 점수판 단독 신규 포착 15건, 오탐 0건)**.
+  - 적대적 독립 리뷰 P0 1·P1 1·P2 2 전부 반영 및 재검증 PASS, 테스트 **823개**, ruff clean, v7 27세트 회귀 0.
+- **더블스틸·안타 묘사·3볼 넓은 화면 볼넷 일반화 (PR #24)**:
+  - **더블스틸 `same_count` 보강**: 점수판이 카운트를 먼저 바꾸고 주자를 뒤에 옮긴 `same_count=True` 전이에서도 이 전이 범위(`c.t > tr.before.t`)의 `slide`나 실제 도루 해설(예고 `NOT_STEAL_CALL`·비명시 폭투 `'뒤로 빠'`/`'공이 빠'` 배제)이 있으면 더블스틸로 판정하고, `judge_checked()`의 `_check_play()`에서 `same_count_double` 영상 판정이 해설 `balk`/`wild_pitch`/`passed_ball`과 만날 때 정제(`CHECK_REFINED`)·비명시 폭투 우회 차단을 보장했다.
+  - **안타 묘사 `HIT_PASS_THROUGH`·`HIT_DROP_FRONT` 분리 확장**: 기존 `HIT_THROUGH`(`관통/꿰뚫`, `갈라놓`)를 원형 보존하면서, 타구 통과 위치+`빠져나(?:가|갑|갔)`(문장 단위 실책·위기·송구·파울 배제 `NOT_HIT_PASS`)와 외야수+`앞에 떨어(?:집|졌|지는)`(후행 포구·파울·미실현 배제 `NOT_HIT_DROP`)를 추가했다.
+  - **3볼 1루 주자 이동 넓은 화면 볼넷(`wide_walk`) 보완**: `in_play.t > tr.t` (`_in_progress_view`) + 1루 주자 밀려남(`b[0]`) + 3볼 + `forced` + 무스윙/무접촉 + 사구 단서 부재 + `pitch_t`를 덮는 이 타석 해설(`tr.before.t <= c.t <= tr.t + CUE_AFTER`, `c.t > tr.t` 시 다음 타석 투구 전만)에 안타·타구·번트 말 없이 볼넷이 명시되면 볼넷으로 판정(`judge_checked` `CHECK_REFINED`)했다.
+  - **검증**: 저장 v7 27세트(1,199칸) `full 1136 → 1138/1199 (+2, reg=0: WC1 더블스틸·조정용 2타점 적시타)`, `no_asr 1044 → 1045/1199 (+1, reg=0: WC1 관절 단독 더블스틸)`, `no_pose 969 (reg=0)`, `sb_only 889 (reg=0)`. PR #13·#16·#18·#22·#24 결합 기준 **`full 1,145/1,199 (95.50%, 헛판정 12)`**, **`no_asr 1,061/1,199 (88.49%)`**, **`no_pose 975/1,199 (81.32%)`**, **`sb_only 891/1,199 (74.31%)`**. 사후 참고 1차 홀드아웃 `cGsVyoF3bic 39/43 (90.70%)`, 3편 합 `122/139 (87.77%, 놓침 0)` (무수정 1회 블라인드 공식 성적 1차 `118/139 84.89%`, 2차 `43/50 86.00%`, 4편 합 `161/189 85.19%`는 별도 보존). 적대적 독립 리뷰 P0 2·P1 3·P2 3 전부 반영 및 재검증 PASS, 테스트 **824개**, ruff clean.
+
+---
+
+## 2026-12-02 (열둘째)
+
+**실시간 `live_video.py` 운영 결함 4종 수정(PR #21) 및 삼진·병살·희생플라이 일반화 규칙 보강(PR #22)** (`fix/live-video-resilience`, `fix/strikeout-dp-sacfly-generalization`).
+
+- **실시간 파이프라인 견고화 및 실제 카드 발행 SSE E2E 실측 (PR #21, `87d3fcb`)**:
+  - `scorebug_reader.py`에 전용 `FrameReadError(VideoAnalyzerError)`를 분리해 짧은 꼬리 조각 EOF만 `0.0s` 1회 폴백(VLM 503 등 API 오류 중복 호출 차단), `http.py` Python 3.9 `OSError`/`socket.timeout` 포착 보강.
+  - `ScorebugSegments._speech()` 무오디오·Whisper 오류·비정규 파일명 예외 격리(`timeout=30`, `"error"` 경고 로깅), `run()` 일시 `5xx`/`URLError`/`HTTPException`/`JSONDecodeError` 격리 및 치명 `4xx`(408/429 제외) 시 `pool.shutdown(wait=True, cancel_futures=True)`로 대기 작업 즉시 취소, `main()` `finally:` `producer.wait(timeout=5)` 및 `poller.poll_once()` 격리.
+  - `--scorebug-layout` 시 기본 `--height 1080` + `-crf 24` 적용.
+  - **실영상 121초(1초 꼬리 조각 포함) 실제 상황 카드 발행 SSE E2E 실측** (`cGsVyoF3bic` 840~961초, 1080p `crf=24`, `v3`+ASR+SSE):
+    - 청크 **25/25 성공 (100%, 실패 0)** — 마지막 1초 꼬리 조각 `seg_00024.mp4`가 `0.0s` 폴백으로 `9top 3:5 O=2 pc=17` 정상 판독.
+    - 분석 지연 중앙값 **2.15초** (추정 총 E2E 중앙값 **7.15초**, `/ingest` 평균 **5.3ms**), SSE 26건 중 실제 상황 카드 **`['homerun@87s', 'homerun_cheer@87s']` 중복 0건 발행**.
+  - 적대적 독립 리뷰 P0 1건·P1 3건·P2 3건 전부 반영, 테스트 **820개**, ruff clean.
+- **삼진·병살·희생플라이 구조적 일반화 보강 (PR #22)**:
+  - `_ASR_WORDS["삼진"]`에 전수 40경기 실측 4경기 5건 오탐 0인 `"섭진"` 추가 (`_HOMONYMS`로 `-섭` 선수명 무공백 결합 `"섭진루/입/출"` 방지).
+  - `_mark_strikeouts` `basis.strikes == 0` 3아웃(바로 다음 반 이닝 교체) `K_MARK` 폴백: 오래되지 않은 `basis`(`<= K_MARK_JUMP_SEC`)·`K_MARK`와 시간 인접한 `NO_PLAY`·이후 무투구일 때 카운트 누락 3아웃 삼진 복원.
+  - `judge_transition`·`_merge_split` 희생플라이 지연 판독 정합: `view is None`일 때 기존 `_lag_in_play`를 재사용하고, 지연 타구와 직전 상태를 함께 덮는 고정 `ASR_LEAD`(10초) 조각만 허용 + `"태그업하지 못"`/다음 타석 적시타 개입 차단.
+  - `_merge_split` `dp_runner_out`: 1루 주자가 1차 아웃에 남아 있다가 투구·도루·견제 없이 2차 아웃과 함께 주자가 줄어든 경우 다음 타자 카운트가 먼저 올라왔어도 병살 합병(`prev IN_PLAY` 또는 `dp_said`, 무관절 시 `dp_said` 필수).
+  - **검증**: v7 27세트(1,199칸) 4종 어블레이션 **회귀 0**(`no_pose +1`: `974 → 975` 결합 기준, 저장 v7 `968 → 969`), 사후 확인 2차 홀드아웃 `43/50 → 46/50 (92.00%, 놓침 0, 헛판정 0)` (무수정 1회 블라인드 성적 `43/50 86.00%` 및 4편 합 `161/189 85.19%`는 별도 보존). 적대적 독립 리뷰 P0 2건·P1 3건·P2 3건 전부 반영, 테스트 **821개**, ruff clean.
+
+---
+
 ## 2026-12-02 (열한째)
 
 **2차 완전 블라인드 홀드아웃(`hj8mmCibbeg`, 50칸) 단 1회 무수정 채점(86.00%) 및 실시간 5초 청크 120초(v3+ASR+SSE) End-to-End 실측** (`docs/holdout-r2-and-live-bench`).
