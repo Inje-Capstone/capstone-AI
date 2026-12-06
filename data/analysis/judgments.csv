@@ -66,13 +66,13 @@ kbo_sf_walkoff_lg,sac_fly,화면 + 해설,True,,sac_fly
 kbo_sf_walkoff_lg,sac_fly,해설만,False,,
 kbo_sf_walkoff_lg,sac_fly,화면만,False,,
 kbo_hr_kim,homerun,화면 + 해설,True,,out homerun
-kbo_hr_kim,homerun,해설만,False,,
+kbo_hr_kim,homerun,해설만,True,,homerun
 kbo_hr_kim,homerun,화면만,True,,out homerun
 kbo_hr_slam_hilliard,homerun,화면 + 해설,True,,pitcher homerun
 kbo_hr_slam_hilliard,homerun,해설만,True,,homerun
 kbo_hr_slam_hilliard,homerun,화면만,True,,pitcher homerun
-kbo_squeeze_kia,squeeze,화면 + 해설,False,strikeout,reach strikeout
-kbo_squeeze_kia,squeeze,해설만,False,strikeout,strikeout
+kbo_squeeze_kia,squeeze,화면 + 해설,False,walk,reach walk
+kbo_squeeze_kia,squeeze,해설만,False,walk,walk
 kbo_squeeze_kia,squeeze,화면만,False,,reach
 kbo_checkswing_review,video_review,화면 + 해설,True,check_swing strikeout,video_review check_swing strikeout
 kbo_checkswing_review,video_review,해설만,False,,

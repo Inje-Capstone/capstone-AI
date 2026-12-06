@@ -1,0 +1,46 @@
+{
+  "_note": "측정 파일(progress.csv·칸별 채점)에 없는 수치만 여기 둔다. 값마다 출처를 적는다. 고친 뒤 python scripts/build_deck_data.py",
+  "as_of": "2026-12-06",
+  "project": "LOOKIE — 야구 입문자를 위한 중계 해설 AI",
+  "holdout": {
+    "label": "완전 블라인드 홀드아웃 4편",
+    "ok": 161, "total": 189, "missed": 0, "false_pos": 3, "quiet_cells": 14,
+    "detail": "지상파 3사 2025 포스트시즌 4편 · 정답을 먼저 잠그고 엔진을 고치지 않은 채 단 1회 채점",
+    "source": "data/analysis/LOG.md 2026-12-02 — 1·2차 블라인드 홀드아웃 합계"
+  },
+  "first_seen": {
+    "label": "역대 처음 측정 25편",
+    "ok": 790, "total": 1019,
+    "detail": "새 경기를 처음 넣었을 때(고치기 전) 잰 값의 합",
+    "source": "data/analysis/LOG.md 2026-12-02 — 블라인드 홀드아웃 비교 기준"
+  },
+  "realtime": {
+    "e2e_median_sec": 7.26, "e2e_p95_sec": 9.26, "chunk_sec": 5,
+    "analysis_median_sec": 2.26, "analysis_p95_sec": 4.26,
+    "source": "data/analysis/LOG.md 2026-12-02 — 실시간 5초 청크 120초 실측"
+  },
+  "pitcher_change": {
+    "before": 8, "after": 23, "false_pos": 0, "broadcasters": 5,
+    "detail": "5대 중계 투수 교체 감지 — 해설만 8건 → 점수판 투구 수 결합 23건",
+    "source": "data/analysis/LOG.md 2026-12-02 — 5대 중계 v3"
+  },
+  "hours": {
+    "total_15": 54.1, "total_30": 71.6,
+    "period": "2026-09-27 ~ 2026-12-06",
+    "by_month": [["9월", 2.1], ["10월", 13.1], ["11월", 37.3], ["12월", 1.6]],
+    "detail": "Claude Code 세션 기록에서 이벤트 간격 15분 이하만 더한 값(쉬는 시간 제외). 다른 도구로 한 작업과 영상 분석 대기 시간은 빠짐",
+    "source": "clips_private/_tools/scratch/work_hours.py (15 / 30)"
+  },
+  "pipeline": [
+    {"name": "영상", "detail": "1080p 하이라이트 · 17~24분"},
+    {"name": "점수판", "detail": "사각형 잘라 VLM + 점 색 세기"},
+    {"name": "관절", "detail": "사람 사각형 + 17점 (CPU)"},
+    {"name": "해설", "detail": "Whisper · 10초 조각"},
+    {"name": "판정", "detail": "점수판 전이 + 단서 → 플레이 종류"}
+  ],
+  "next": [
+    {"title": "과적합 방지 2~4단계", "detail": "경기별 예외 대신 물리 신호·야구 규칙만 고도화 (어휘 추가 동결)"},
+    {"title": "3차 블라인드 홀드아웃", "detail": "처음 보는 2~3경기를 고치지 않고 1회 채점 — 일반화 성능 재확인"},
+    {"title": "남은 오류 줄이기", "detail": "병살을 아웃 2개로 나누는 문제 · 삼진 표시/카운트 엇갈림"}
+  ]
+}
