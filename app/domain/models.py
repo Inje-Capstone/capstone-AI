@@ -72,6 +72,9 @@ class GameMeta(BaseModel):
     has_video: bool = False  # False면 홈 리스트에서 비활성 (user-flow F3)
     unavailable_reason: Optional[str] = None
     video_duration_sec: int = 0
+    # 시청 화면이 재생할 원본 영상 주소(공식 채널 유튜브 등).
+    # 없으면 프론트 설정(VITE_REPLAY_*)을 쓴다
+    video_url: Optional[str] = None
     relay_video_offset_sec: int = 0
     final_away: Optional[int] = None
     final_home: Optional[int] = None

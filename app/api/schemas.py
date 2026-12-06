@@ -24,6 +24,7 @@ class GameOut(BaseModel):
     has_video: bool
     unavailable_reason: Optional[str] = None
     video_duration_sec: int
+    video_url: Optional[str] = None  # 원본 영상 주소(유튜브 등) — 없으면 프론트 설정
 
     @classmethod
     def of(cls, meta: GameMeta) -> "GameOut":
@@ -41,6 +42,7 @@ class GameOut(BaseModel):
             unavailable_reason=meta.unavailable_reason
             or (None if meta.has_video else "영상 미확보"),
             video_duration_sec=meta.video_duration_sec,
+            video_url=meta.video_url,
         )
 
 

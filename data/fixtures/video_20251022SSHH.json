@@ -1,0 +1,2912 @@
+{
+ "_note": "플레이 판정은 영상(점수판 판독 × 장면·해설 단서). scripts/build_video_feed.py로 재생성한다.",
+ "source": "video",
+ "analysis": {
+  "provider": "nvidia-nim",
+  "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+  "prompt_version": "video-scoreboard-v3",
+  "scoreboard_source": "crop",
+  "min_repeat": 1,
+  "speech_source": "whisper",
+  "readings": 131,
+  "cues": 311,
+  "judgments": {
+   "reach": 12,
+   "strikeout": 14,
+   "walk": 4,
+   "double_play": 1,
+   "out": 14,
+   "pitcher": 3,
+   "steal": 1,
+   "dive_hit": 1,
+   "homerun": 3,
+   "runner": 2,
+   "hbp": 1,
+   "dropped_third_strike": 1
+  },
+  "min_confidence": 0.5,
+  "data": null
+ },
+ "game": {
+  "id": "20251022SSHH",
+  "date": "2025-10-22",
+  "stadium": "대구",
+  "away_team": "한화",
+  "home_team": "삼성",
+  "has_video": true,
+  "video_duration_sec": 1001,
+  "relay_video_offset_sec": 0,
+  "context": {},
+  "video_url": "https://www.youtube.com/watch?v=d4gSvm9vebQ"
+ },
+ "events": [
+  {
+   "id": "st800",
+   "t": 80,
+   "inning": 1,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 2,
+    "outs": 1,
+    "bases": [],
+    "away": 0,
+    "home": 0
+   }
+  },
+  {
+   "id": "v920",
+   "t": 84,
+   "inning": 1,
+   "half": "top",
+   "kind": "result",
+   "text": "1루타 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "reach",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     1
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 000→100"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "hit_bases": 1,
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st920",
+   "t": 92,
+   "inning": 1,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 2,
+    "strikes": 0,
+    "outs": 1,
+    "bases": [
+     1
+    ],
+    "away": 0,
+    "home": 0
+   }
+  },
+  {
+   "id": "v1280",
+   "t": 128,
+   "inning": 1,
+   "half": "top",
+   "kind": "result",
+   "text": "출루 (영상 판정, 확신도 1.00)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "reach",
+    "outs_made": 2,
+    "runs": 1,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+2 득점+1 주자 100→000",
+     "해설 '5중간 완전히 갈라놨습니다. 리바라토 삼률도입니다. 어물어옵니다. 어물어 들어옵니다. 성취 득점 한강입니다.' (100s)",
+     "[관절] 투구 뒤 넓은 경기장 화면 — 공이 맞아 나감 (98s)"
+    ],
+    "confidence": 1.0,
+    "source": "video",
+    "check": "refined"
+   }
+  },
+  {
+   "id": "st1280",
+   "t": 128,
+   "inning": 1,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 3,
+    "strikes": 2,
+    "outs": 2,
+    "bases": [],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v1360",
+   "t": 133,
+   "inning": 1,
+   "half": "bot",
+   "kind": "result",
+   "text": "출루 (영상 판정, 확신도 0.75)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "reach",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     1
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 000→100",
+     "[관절] 타자가 배트를 휘두름 (130s)"
+    ],
+    "confidence": 0.75,
+    "source": "video",
+    "check": "video_only",
+    "observed": "swing_on_ball_four"
+   }
+  },
+  {
+   "id": "st1360",
+   "t": 136,
+   "inning": 1,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 2,
+    "bases": [
+     1
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v1520",
+   "t": 143,
+   "inning": 1,
+   "half": "bot",
+   "kind": "result",
+   "text": "삼진 (영상 판정, 확신도 1.00)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "strikeout",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 100→000",
+     "해설 '3진으로 이닝을 마무리하고 있는 정우주 선발 투수입니다.' (140s)",
+     "[관절] 타자가 배트를 휘두름 (139s)"
+    ],
+    "confidence": 1.0,
+    "source": "video",
+    "check": "refined"
+   }
+  },
+  {
+   "id": "st1520",
+   "t": 152,
+   "inning": 2,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 0,
+    "outs": 0,
+    "bases": [],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v1640",
+   "t": 157,
+   "inning": 2,
+   "half": "bot",
+   "kind": "result",
+   "text": "2루타 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "reach",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     2
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 000→010"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "hit_bases": 2,
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st1640",
+   "t": 164,
+   "inning": 2,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 2,
+    "strikes": 2,
+    "outs": 0,
+    "bases": [
+     2
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v1730",
+   "t": 173,
+   "inning": 2,
+   "half": "bot",
+   "kind": "result",
+   "text": "삼진 (영상 판정, 확신도 0.75)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "strikeout",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [
+     2
+    ],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 010→010",
+     "[점수판] 삼진 표시(K) (173s)",
+     "[점수판] 삼진 표시(K) (173s)"
+    ],
+    "confidence": 0.75,
+    "source": "video",
+    "check": "confirmed"
+   }
+  },
+  {
+   "id": "st1730",
+   "t": 173,
+   "inning": 2,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 2,
+    "outs": 1,
+    "bases": [
+     2
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v1830",
+   "t": 181,
+   "inning": 2,
+   "half": "bot",
+   "kind": "result",
+   "text": "삼진 (영상 판정, 확신도 0.75)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "strikeout",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [
+     2
+    ],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 010→010",
+     "해설 '바깥쪽 스윙섬진 83진 두 개째 정우주 4구 높은 공 스윙섬진' (170s)"
+    ],
+    "confidence": 0.75,
+    "source": "video",
+    "check": "confirmed"
+   }
+  },
+  {
+   "id": "st1830",
+   "t": 183,
+   "inning": 2,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 3,
+    "strikes": 0,
+    "outs": 2,
+    "bases": [
+     2
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "st1910",
+   "t": 191,
+   "inning": 2,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 3,
+    "strikes": 1,
+    "outs": 2,
+    "bases": [
+     2
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "st1960",
+   "t": 196,
+   "inning": 2,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 3,
+    "strikes": 2,
+    "outs": 2,
+    "bases": [
+     2
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v2120",
+   "t": 212,
+   "inning": 2,
+   "half": "bot",
+   "kind": "result",
+   "text": "삼진 (영상 판정, 확신도 0.75)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "strikeout",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 010→000",
+     "[점수판] 삼진 표시(K) (201s)",
+     "[점수판] 삼진 표시(K) (201s)"
+    ],
+    "confidence": 0.75,
+    "source": "video",
+    "check": "confirmed"
+   }
+  },
+  {
+   "id": "st2120",
+   "t": 212,
+   "inning": 3,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 3,
+    "strikes": 2,
+    "outs": 0,
+    "bases": [],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v2190",
+   "t": 218,
+   "inning": 3,
+   "half": "bot",
+   "kind": "result",
+   "text": "삼진 (영상 판정, 확신도 0.75)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "strikeout",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 000→000",
+     "해설 '홀카운트 7번째 공 승 3진 4타자 연속 탈 3진 정우주 가장 위력한' (210s)",
+     "[점수판] 삼진 표시(K) (215s)"
+    ],
+    "confidence": 0.75,
+    "source": "video",
+    "check": "confirmed"
+   }
+  },
+  {
+   "id": "st2190",
+   "t": 219,
+   "inning": 3,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 3,
+    "strikes": 2,
+    "outs": 1,
+    "bases": [],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v2300",
+   "t": 230,
+   "inning": 3,
+   "half": "bot",
+   "kind": "result",
+   "text": "볼넷 (영상 판정, 확신도 0.60)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "walk",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     1
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 000→100"
+    ],
+    "confidence": 0.6,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st2300",
+   "t": 230,
+   "inning": 3,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 1,
+    "bases": [
+     1
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v2580",
+   "t": 258,
+   "inning": 3,
+   "half": "bot",
+   "kind": "result",
+   "text": "아웃 (영상 판정, 확신도 0.40)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "out",
+    "outs_made": 2,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+2 득점+0 주자 100→000",
+     "[관절] 투구 뒤 넓은 경기장 화면 — 공이 맞아 나감 (235s)",
+     "영상은 병살 — 해설과 달라 보류"
+    ],
+    "confidence": 0.4,
+    "source": "video",
+    "check": "conflict"
+   }
+  },
+  {
+   "id": "st2580",
+   "t": 258,
+   "inning": 4,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 2,
+    "strikes": 2,
+    "outs": 0,
+    "bases": [],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v2690",
+   "t": 269,
+   "inning": 4,
+   "half": "top",
+   "kind": "result",
+   "text": "삼진 (영상 판정, 확신도 0.75)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "strikeout",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 000→000",
+     "해설 '6구 승인 섬진! 결국 참지 못했습니다.' (260s)"
+    ],
+    "confidence": 0.75,
+    "source": "video",
+    "check": "confirmed"
+   }
+  },
+  {
+   "id": "st2690",
+   "t": 269,
+   "inning": 4,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 1,
+    "outs": 1,
+    "bases": [],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v2790",
+   "t": 274,
+   "inning": 4,
+   "half": "top",
+   "kind": "result",
+   "text": "1루타 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "reach",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     1
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 000→100"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "hit_bases": 1,
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st2790",
+   "t": 279,
+   "inning": 4,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 1,
+    "bases": [
+     1
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "st2850",
+   "t": 285,
+   "inning": 4,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 1,
+    "outs": 1,
+    "bases": [
+     1
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v2960",
+   "t": 295,
+   "inning": 4,
+   "half": "top",
+   "kind": "result",
+   "text": "삼진 (영상 판정, 확신도 1.00)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "strikeout",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [
+     1
+    ],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 100→100",
+     "해설 '3구 선진! 스타이크가 들어오면 그것을 컨택하는 타이밍이 되어야 하거든요. 빠른' (290s)",
+     "[관절] 타자가 배트를 휘두름 (291s)"
+    ],
+    "confidence": 1.0,
+    "source": "video",
+    "check": "refined"
+   }
+  },
+  {
+   "id": "st2960",
+   "t": 296,
+   "inning": 4,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 2,
+    "outs": 2,
+    "bases": [
+     1
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v3100",
+   "t": 301,
+   "inning": 4,
+   "half": "top",
+   "kind": "result",
+   "text": "아웃 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "out",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 100→000"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st3100",
+   "t": 310,
+   "inning": 4,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 2,
+    "strikes": 1,
+    "outs": 1,
+    "bases": [],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v3220",
+   "t": 315,
+   "inning": 4,
+   "half": "bot",
+   "kind": "result",
+   "text": "1루타 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "reach",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     1
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 000→100"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "hit_bases": 1,
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "vs3200",
+   "t": 320,
+   "inning": 4,
+   "half": "bot",
+   "kind": "sub",
+   "text": "투수 교체 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "sub_type": "pitcher",
+    "evidence": [
+     "해설 '정우주 선수가 오늘 경기 선발로의 등판을 마무리했습니다.' (320s)"
+    ],
+    "confidence": 0.6,
+    "check": "speech_only"
+   }
+  },
+  {
+   "id": "st3220",
+   "t": 322,
+   "inning": 4,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 1,
+    "bases": [
+     1
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "st3340",
+   "t": 334,
+   "inning": 4,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 1,
+    "outs": 1,
+    "bases": [
+     1
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "st3340b",
+   "t": 334,
+   "inning": 4,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 2,
+    "outs": 1,
+    "bases": [
+     1
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "st3460",
+   "t": 346,
+   "inning": 4,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 3,
+    "strikes": 2,
+    "outs": 1,
+    "bases": [
+     1
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v3560",
+   "t": 356,
+   "inning": 4,
+   "half": "bot",
+   "kind": "result",
+   "text": "삼진 (영상 판정, 확신도 0.75)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "strikeout",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [
+     1
+    ],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 100→100",
+     "해설 '안다고 해도 때리기 힘들겠는데 슬라이더가 너무 완벽하게 바깥쪽으로 걸쳐서 예 맞는데 헤어핏 스윙 삼진' (340s)"
+    ],
+    "confidence": 0.75,
+    "source": "video",
+    "check": "refined"
+   }
+  },
+  {
+   "id": "st3560",
+   "t": 356,
+   "inning": 4,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 2,
+    "bases": [
+     1
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "st3610",
+   "t": 361,
+   "inning": 4,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 0,
+    "outs": 2,
+    "bases": [
+     1
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v3650",
+   "t": 365,
+   "inning": 4,
+   "half": "bot",
+   "kind": "result",
+   "text": "출루 (영상 판정, 확신도 0.40)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "reach",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     2
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 100→010",
+     "[관절] 슬라이딩·다이빙 — 누운 채 몸길이 0.5배 미끄러짐, 369.2~369.6초 (369s)",
+     "영상은 도루 — 해설과 달라 보류"
+    ],
+    "confidence": 0.4,
+    "source": "video",
+    "check": "conflict"
+   }
+  },
+  {
+   "id": "st3650",
+   "t": 365,
+   "inning": 4,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 2,
+    "strikes": 2,
+    "outs": 2,
+    "bases": [
+     2
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v3810",
+   "t": 373,
+   "inning": 4,
+   "half": "bot",
+   "kind": "result",
+   "text": "아웃 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "out",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 010→000"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st3810",
+   "t": 381,
+   "inning": 5,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 1,
+    "outs": 0,
+    "bases": [],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v3940c",
+   "t": 388,
+   "inning": 5,
+   "half": "top",
+   "kind": "call",
+   "text": "몸을 던졌지만 안타 (영상 판정, 확신도 0.75)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "call": "dive_hit",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "v3940",
+   "t": 388,
+   "inning": 5,
+   "half": "top",
+   "kind": "result",
+   "text": "몸을 던졌지만 안타 (영상 판정, 확신도 0.75)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "reach",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     1
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 000→100",
+     "[관절] 슬라이딩·다이빙 — 누운 채 몸길이 0.8배 미끄러짐, 389.6~389.9초 (390s)"
+    ],
+    "confidence": 0.75,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st3940",
+   "t": 394,
+   "inning": 5,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 1,
+    "outs": 0,
+    "bases": [
+     1
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v4050",
+   "t": 405,
+   "inning": 5,
+   "half": "top",
+   "kind": "result",
+   "text": "출루 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "reach",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     1,
+     2
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 100→110"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st4050",
+   "t": 405,
+   "inning": 5,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 0,
+    "bases": [
+     1,
+     2
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v4200",
+   "t": 420,
+   "inning": 5,
+   "half": "top",
+   "kind": "result",
+   "text": "아웃 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "out",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [
+     2
+    ],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 110→010"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st4200",
+   "t": 420,
+   "inning": 5,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 1,
+    "bases": [
+     2
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v4210",
+   "t": 421,
+   "inning": 5,
+   "half": "top",
+   "kind": "result",
+   "text": "출루 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "reach",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     2,
+     3
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 010→011"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st4210",
+   "t": 421,
+   "inning": 5,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 1,
+    "bases": [
+     2,
+     3
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v4480",
+   "t": 444,
+   "inning": 5,
+   "half": "top",
+   "kind": "result",
+   "text": "아웃 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "out",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [
+     2,
+     3
+    ],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 011→011"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st4480",
+   "t": 448,
+   "inning": 5,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 2,
+    "bases": [
+     2,
+     3
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "st4500",
+   "t": 450,
+   "inning": 5,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 1,
+    "outs": 2,
+    "bases": [
+     2,
+     3
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "st4550",
+   "t": 455,
+   "inning": 5,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 2,
+    "strikes": 2,
+    "outs": 2,
+    "bases": [
+     2,
+     3
+    ],
+    "away": 1,
+    "home": 0
+   }
+  },
+  {
+   "id": "v4780",
+   "t": 463,
+   "inning": 5,
+   "half": "top",
+   "kind": "result",
+   "text": "홈런 (영상 판정, 확신도 1.00)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "homerun",
+    "outs_made": 0,
+    "runs": 3,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+0 득점+3 주자 011→000",
+     "해설 '7번째 공 잡아챘고 오른쪽 우익수 키를 넘어서 담장을 넘었습니다.' (460s)",
+     "[관절] 투구 뒤 넓은 경기장 화면 — 공이 맞아 나감 (461s)"
+    ],
+    "confidence": 1.0,
+    "source": "video",
+    "check": "confirmed"
+   }
+  },
+  {
+   "id": "st4780",
+   "t": 478,
+   "inning": 5,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 2,
+    "bases": [],
+    "away": 4,
+    "home": 0
+   }
+  },
+  {
+   "id": "st4940",
+   "t": 494,
+   "inning": 5,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 2,
+    "outs": 2,
+    "bases": [],
+    "away": 4,
+    "home": 0
+   }
+  },
+  {
+   "id": "v5130",
+   "t": 513,
+   "inning": 5,
+   "half": "top",
+   "kind": "result",
+   "text": "아웃 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "out",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 000→000"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st5130",
+   "t": 513,
+   "inning": 5,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 2,
+    "outs": 1,
+    "bases": [],
+    "away": 4,
+    "home": 0
+   }
+  },
+  {
+   "id": "v5170",
+   "t": 517,
+   "inning": 5,
+   "half": "bot",
+   "kind": "result",
+   "text": "삼진 (영상 판정, 확신도 0.75)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "strikeout",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 000→000",
+     "[점수판] 삼진 표시(K) (518s)"
+    ],
+    "confidence": 0.75,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st5170",
+   "t": 517,
+   "inning": 5,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 3,
+    "strikes": 2,
+    "outs": 2,
+    "bases": [],
+    "away": 4,
+    "home": 0
+   }
+  },
+  {
+   "id": "v5320",
+   "t": 524,
+   "inning": 5,
+   "half": "bot",
+   "kind": "result",
+   "text": "삼진 (영상 판정, 확신도 0.75)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "strikeout",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 000→000",
+     "[점수판] 삼진 표시(K) (524s)",
+     "[점수판] 삼진 표시(K) (524s)"
+    ],
+    "confidence": 0.75,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st5320",
+   "t": 532,
+   "inning": 6,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 2,
+    "outs": 0,
+    "bases": [],
+    "away": 4,
+    "home": 0
+   }
+  },
+  {
+   "id": "v5410",
+   "t": 541,
+   "inning": 6,
+   "half": "top",
+   "kind": "result",
+   "text": "삼진 (영상 판정, 확신도 1.00)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "strikeout",
+    "outs_made": 2,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+2 득점+0 주자 000→000",
+     "[관절] 타자가 배트를 휘두름 (536s)",
+     "[관절] 투구 뒤 선수 클로즈업 — 공이 안 맞음 (539s)"
+    ],
+    "confidence": 1.0,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st5410",
+   "t": 541,
+   "inning": 6,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 1,
+    "outs": 2,
+    "bases": [],
+    "away": 4,
+    "home": 0
+   }
+  },
+  {
+   "id": "v5550",
+   "t": 549,
+   "inning": 6,
+   "half": "top",
+   "kind": "result",
+   "text": "아웃 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "out",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 000→000"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "vs5500",
+   "t": 550,
+   "inning": 6,
+   "half": "bot",
+   "kind": "sub",
+   "text": "투수 교체 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "sub_type": "pitcher",
+    "evidence": [
+     "해설 '그리고 지금은 마운드 위에 황준서가 있습니다. 4구 잘 갔다 맞추면서' (550s)"
+    ],
+    "confidence": 0.6,
+    "check": "speech_only"
+   }
+  },
+  {
+   "id": "st5550",
+   "t": 555,
+   "inning": 6,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 2,
+    "strikes": 1,
+    "outs": 0,
+    "bases": [],
+    "away": 4,
+    "home": 0
+   }
+  },
+  {
+   "id": "v5710",
+   "t": 560,
+   "inning": 6,
+   "half": "bot",
+   "kind": "result",
+   "text": "3루타 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "reach",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     3
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 000→001"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "hit_bases": 3,
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st5710",
+   "t": 571,
+   "inning": 6,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 0,
+    "bases": [
+     3
+    ],
+    "away": 4,
+    "home": 0
+   }
+  },
+  {
+   "id": "v5800",
+   "t": 580,
+   "inning": 6,
+   "half": "bot",
+   "kind": "result",
+   "text": "볼넷 (영상 판정, 확신도 0.75)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "walk",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     1,
+     3
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 001→101",
+     "해설 '박가초 콜렉시입니다.' (570s)"
+    ],
+    "confidence": 0.75,
+    "source": "video",
+    "check": "refined"
+   }
+  },
+  {
+   "id": "st5800",
+   "t": 580,
+   "inning": 6,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 0,
+    "bases": [
+     1,
+     3
+    ],
+    "away": 4,
+    "home": 0
+   }
+  },
+  {
+   "id": "st5870",
+   "t": 587,
+   "inning": 6,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 2,
+    "outs": 0,
+    "bases": [
+     1,
+     3
+    ],
+    "away": 4,
+    "home": 0
+   }
+  },
+  {
+   "id": "v6030",
+   "t": 594,
+   "inning": 6,
+   "half": "bot",
+   "kind": "result",
+   "text": "출루 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "reach",
+    "outs_made": 0,
+    "runs": 1,
+    "bases_after": [
+     1,
+     2
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+1 주자 101→110"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st6030",
+   "t": 603,
+   "inning": 6,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 0,
+    "bases": [
+     1,
+     2
+    ],
+    "away": 4,
+    "home": 1
+   }
+  },
+  {
+   "id": "vs6200",
+   "t": 620,
+   "inning": 6,
+   "half": "bot",
+   "kind": "sub",
+   "text": "투수 교체 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "sub_type": "pitcher",
+    "evidence": [
+     "해설 '주자 1, 2루에 놓고 김서현이 마운드에 올라왔습니다. 끌어당긴 타고 2루수 잡고 앞선 중심으로' (620s)"
+    ],
+    "confidence": 0.6,
+    "check": "speech_only"
+   }
+  },
+  {
+   "id": "st6240",
+   "t": 624,
+   "inning": 6,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 1,
+    "outs": 0,
+    "bases": [
+     1,
+     2
+    ],
+    "away": 4,
+    "home": 1
+   }
+  },
+  {
+   "id": "v6310",
+   "t": 629,
+   "inning": 6,
+   "half": "bot",
+   "kind": "result",
+   "text": "아웃 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "out",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [
+     1,
+     2
+    ],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 110→110"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st6310",
+   "t": 631,
+   "inning": 6,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 1,
+    "bases": [
+     1,
+     2
+    ],
+    "away": 4,
+    "home": 1
+   }
+  },
+  {
+   "id": "v6400",
+   "t": 640,
+   "inning": 6,
+   "half": "bot",
+   "kind": "result",
+   "text": "출루 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "reach",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     1,
+     3
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 110→101"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st6400",
+   "t": 640,
+   "inning": 6,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 1,
+    "bases": [
+     1,
+     3
+    ],
+    "away": 4,
+    "home": 1
+   }
+  },
+  {
+   "id": "st6480",
+   "t": 648,
+   "inning": 6,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 1,
+    "outs": 1,
+    "bases": [
+     1,
+     3
+    ],
+    "away": 4,
+    "home": 1
+   }
+  },
+  {
+   "id": "st6560",
+   "t": 656,
+   "inning": 6,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 2,
+    "outs": 1,
+    "bases": [
+     1,
+     3
+    ],
+    "away": 4,
+    "home": 1
+   }
+  },
+  {
+   "id": "v6730",
+   "t": 660,
+   "inning": 6,
+   "half": "bot",
+   "kind": "result",
+   "text": "홈런 (영상 판정, 확신도 0.75)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "homerun",
+    "outs_made": 0,
+    "runs": 3,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+0 득점+3 주자 101→000",
+     "[관절] 투구 뒤 넓은 경기장 화면 — 공이 맞아 나감 (657s)"
+    ],
+    "confidence": 0.75,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st6730",
+   "t": 673,
+   "inning": 6,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 1,
+    "bases": [],
+    "away": 4,
+    "home": 4
+   }
+  },
+  {
+   "id": "v7260",
+   "t": 726,
+   "inning": 6,
+   "half": "bot",
+   "kind": "result",
+   "text": "아웃 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "out",
+    "outs_made": 2,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+2 득점+0 주자 000→000"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st7260",
+   "t": 726,
+   "inning": 7,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 2,
+    "outs": 0,
+    "bases": [],
+    "away": 4,
+    "home": 4
+   }
+  },
+  {
+   "id": "v7350",
+   "t": 731,
+   "inning": 7,
+   "half": "top",
+   "kind": "result",
+   "text": "1루타 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "reach",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     1
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 000→100"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "hit_bases": 1,
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st7350",
+   "t": 735,
+   "inning": 7,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 0,
+    "bases": [
+     1
+    ],
+    "away": 4,
+    "home": 4
+   }
+  },
+  {
+   "id": "st7420",
+   "t": 742,
+   "inning": 7,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 0,
+    "outs": 0,
+    "bases": [
+     1
+    ],
+    "away": 4,
+    "home": 4
+   }
+  },
+  {
+   "id": "v7490",
+   "t": 749,
+   "inning": 7,
+   "half": "top",
+   "kind": "result",
+   "text": "아웃 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "out",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [
+     2
+    ],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 100→010"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st7490",
+   "t": 749,
+   "inning": 7,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 2,
+    "outs": 1,
+    "bases": [
+     2
+    ],
+    "away": 4,
+    "home": 4
+   }
+  },
+  {
+   "id": "v7580",
+   "t": 754,
+   "inning": 7,
+   "half": "top",
+   "kind": "result",
+   "text": "아웃 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "out",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [
+     2
+    ],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 010→010"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st7580",
+   "t": 758,
+   "inning": 7,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 2,
+    "bases": [
+     2
+    ],
+    "away": 4,
+    "home": 4
+   }
+  },
+  {
+   "id": "v7610",
+   "t": 761,
+   "inning": 7,
+   "half": "top",
+   "kind": "result",
+   "text": "출루 (영상 판정, 확신도 0.40)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "reach",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     3
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 010→001"
+    ],
+    "confidence": 0.4,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st7610",
+   "t": 761,
+   "inning": 7,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 3,
+    "strikes": 2,
+    "outs": 2,
+    "bases": [
+     3
+    ],
+    "away": 4,
+    "home": 4
+   }
+  },
+  {
+   "id": "v7660",
+   "t": 766,
+   "inning": 7,
+   "half": "top",
+   "kind": "result",
+   "text": "볼넷 (영상 판정, 확신도 0.85)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "walk",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     1,
+     3
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 001→101",
+     "[관절] 투구 뒤 선수 클로즈업 — 공이 안 맞음 (765s)"
+    ],
+    "confidence": 0.85,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st7660",
+   "t": 766,
+   "inning": 7,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 2,
+    "bases": [
+     1,
+     3
+    ],
+    "away": 4,
+    "home": 4
+   }
+  },
+  {
+   "id": "st7680",
+   "t": 768,
+   "inning": 7,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 1,
+    "outs": 2,
+    "bases": [
+     1,
+     3
+    ],
+    "away": 4,
+    "home": 4
+   }
+  },
+  {
+   "id": "st7740",
+   "t": 774,
+   "inning": 7,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 2,
+    "outs": 2,
+    "bases": [
+     1,
+     3
+    ],
+    "away": 4,
+    "home": 4
+   }
+  },
+  {
+   "id": "v7750",
+   "t": 775,
+   "inning": 7,
+   "half": "top",
+   "kind": "result",
+   "text": "출루 (영상 판정, 확신도 0.40)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "reach",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     2,
+     3
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 101→011"
+    ],
+    "confidence": 0.4,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st7750",
+   "t": 775,
+   "inning": 7,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 2,
+    "outs": 2,
+    "bases": [
+     2,
+     3
+    ],
+    "away": 4,
+    "home": 4
+   }
+  },
+  {
+   "id": "st7820",
+   "t": 782,
+   "inning": 7,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 3,
+    "strikes": 2,
+    "outs": 2,
+    "bases": [
+     2,
+     3
+    ],
+    "away": 4,
+    "home": 4
+   }
+  },
+  {
+   "id": "v7960",
+   "t": 796,
+   "inning": 7,
+   "half": "top",
+   "kind": "result",
+   "text": "아웃 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "out",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 011→000"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st7960",
+   "t": 796,
+   "inning": 7,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 2,
+    "strikes": 1,
+    "outs": 1,
+    "bases": [],
+    "away": 4,
+    "home": 4
+   }
+  },
+  {
+   "id": "v8120",
+   "t": 804,
+   "inning": 7,
+   "half": "bot",
+   "kind": "result",
+   "text": "몸에 맞는 공 (영상 판정, 확신도 0.75)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "hbp",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     1
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 000→100",
+     "해설 '못 맞는 볼 다리 쪽에 맞았습니다. 슬라이더가 너무 앞쪽이었어요.' (800s)"
+    ],
+    "confidence": 0.75,
+    "source": "video",
+    "check": "confirmed"
+   }
+  },
+  {
+   "id": "st8120",
+   "t": 812,
+   "inning": 7,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 1,
+    "bases": [
+     1
+    ],
+    "away": 4,
+    "home": 4
+   }
+  },
+  {
+   "id": "st8140",
+   "t": 814,
+   "inning": 7,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 3,
+    "strikes": 1,
+    "outs": 1,
+    "bases": [
+     1
+    ],
+    "away": 4,
+    "home": 4
+   }
+  },
+  {
+   "id": "v8220",
+   "t": 822,
+   "inning": 7,
+   "half": "bot",
+   "kind": "result",
+   "text": "볼넷 (영상 판정, 확신도 1.00)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "walk",
+    "outs_made": 0,
+    "runs": 0,
+    "bases_after": [
+     1,
+     2
+    ],
+    "evidence": [
+     "점수판 아웃+0 득점+0 주자 100→110",
+     "[관절] 타자가 공을 그냥 보냄 (819s)",
+     "[관절] 투구 뒤 선수 클로즈업 — 공이 안 맞음 (822s)"
+    ],
+    "confidence": 1.0,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st8220",
+   "t": 822,
+   "inning": 7,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 1,
+    "bases": [
+     1,
+     2
+    ],
+    "away": 4,
+    "home": 4
+   }
+  },
+  {
+   "id": "v8710",
+   "t": 871,
+   "inning": 7,
+   "half": "bot",
+   "kind": "result",
+   "text": "홈런 (영상 판정, 확신도 0.75)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "homerun",
+    "outs_made": 0,
+    "runs": 3,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+0 득점+3 주자 110→000",
+     "[관절] 투구 뒤 넓은 경기장 화면 — 공이 맞아 나감 (837s)"
+    ],
+    "confidence": 0.75,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st8710",
+   "t": 871,
+   "inning": 7,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 0,
+    "outs": 1,
+    "bases": [],
+    "away": 4,
+    "home": 7
+   }
+  },
+  {
+   "id": "v8820",
+   "t": 882,
+   "inning": 7,
+   "half": "bot",
+   "kind": "result",
+   "text": "아웃 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "out",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 000→000"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st8820",
+   "t": 882,
+   "inning": 7,
+   "half": "bot",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 2,
+    "outs": 2,
+    "bases": [],
+    "away": 4,
+    "home": 7
+   }
+  },
+  {
+   "id": "v9040",
+   "t": 890,
+   "inning": 7,
+   "half": "bot",
+   "kind": "result",
+   "text": "삼진 (영상 판정, 확신도 0.75)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "strikeout",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 000→000",
+     "[점수판] 삼진 표시(K) (888s)",
+     "[점수판] 삼진 표시(K) (888s)"
+    ],
+    "confidence": 0.75,
+    "source": "video",
+    "check": "confirmed"
+   }
+  },
+  {
+   "id": "st9040",
+   "t": 904,
+   "inning": 8,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 1,
+    "outs": 0,
+    "bases": [],
+    "away": 4,
+    "home": 7
+   }
+  },
+  {
+   "id": "v9130c",
+   "t": 912,
+   "inning": 8,
+   "half": "top",
+   "kind": "call",
+   "text": "낫아웃 (영상 판정, 확신도 1.00)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "call": "dropped_third_strike",
+    "check": "refined"
+   }
+  },
+  {
+   "id": "v9130",
+   "t": 912,
+   "inning": 8,
+   "half": "top",
+   "kind": "result",
+   "text": "낫아웃 (영상 판정, 확신도 1.00)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "strikeout",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 000→000",
+     "해설 '랏아웃 상태로 태그하면서. 매트 태그 걸리면서 떴습니다. 1루수.' (910s)",
+     "[관절] 타자가 배트를 휘두름 (907s)"
+    ],
+    "confidence": 1.0,
+    "source": "video",
+    "check": "refined"
+   }
+  },
+  {
+   "id": "st9130",
+   "t": 913,
+   "inning": 8,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 2,
+    "strikes": 0,
+    "outs": 1,
+    "bases": [],
+    "away": 4,
+    "home": 7
+   }
+  },
+  {
+   "id": "v9250",
+   "t": 919,
+   "inning": 8,
+   "half": "top",
+   "kind": "result",
+   "text": "아웃 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "out",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 000→000"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st9250",
+   "t": 925,
+   "inning": 8,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 0,
+    "strikes": 2,
+    "outs": 2,
+    "bases": [],
+    "away": 4,
+    "home": 7
+   }
+  },
+  {
+   "id": "v9550",
+   "t": 955,
+   "inning": 8,
+   "half": "top",
+   "kind": "result",
+   "text": "아웃 (영상 판정, 확신도 0.50)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "out",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 000→000"
+    ],
+    "confidence": 0.5,
+    "source": "video",
+    "check": "video_only"
+   }
+  },
+  {
+   "id": "st9550",
+   "t": 955,
+   "inning": 9,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 2,
+    "strikes": 1,
+    "outs": 1,
+    "bases": [],
+    "away": 4,
+    "home": 7
+   }
+  },
+  {
+   "id": "st9600",
+   "t": 960,
+   "inning": 9,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 2,
+    "strikes": 2,
+    "outs": 1,
+    "bases": [],
+    "away": 4,
+    "home": 7
+   }
+  },
+  {
+   "id": "st9610",
+   "t": 961,
+   "inning": 9,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 3,
+    "strikes": 2,
+    "outs": 1,
+    "bases": [],
+    "away": 4,
+    "home": 7
+   }
+  },
+  {
+   "id": "v9690",
+   "t": 969,
+   "inning": 9,
+   "half": "top",
+   "kind": "result",
+   "text": "삼진 (영상 판정, 확신도 0.75)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "strikeout",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 000→000",
+     "[점수판] 삼진 표시(K) (967s)",
+     "[점수판] 삼진 표시(K) (967s)"
+    ],
+    "confidence": 0.75,
+    "source": "video",
+    "check": "confirmed"
+   }
+  },
+  {
+   "id": "st9690",
+   "t": 969,
+   "inning": 9,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 1,
+    "strikes": 0,
+    "outs": 2,
+    "bases": [],
+    "away": 4,
+    "home": 7
+   }
+  },
+  {
+   "id": "st9740",
+   "t": 974,
+   "inning": 9,
+   "half": "top",
+   "kind": "state",
+   "text": "점수판 (영상)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "balls": 3,
+    "strikes": 2,
+    "outs": 2,
+    "bases": [],
+    "away": 4,
+    "home": 7
+   }
+  },
+  {
+   "id": "v9785",
+   "t": 978,
+   "inning": 9,
+   "half": "top",
+   "kind": "result",
+   "text": "삼진 (영상 판정, 확신도 0.75)",
+   "batter": null,
+   "pitcher": null,
+   "detail": {
+    "result": "strikeout",
+    "outs_made": 1,
+    "runs": 0,
+    "bases_after": [],
+    "evidence": [
+     "점수판 아웃+1 득점+0 주자 000→000",
+     "[점수판] 삼진 표시(K) (978s)"
+    ],
+    "confidence": 0.75,
+    "source": "video",
+    "check": "confirmed"
+   }
+  }
+ ]
+}

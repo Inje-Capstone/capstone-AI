@@ -700,6 +700,169 @@ def test_synthesize_pixel_readings_p0_and_p1_regressions():
     assert any(tr.before.balls == 1 and tr.before.strikes == 2 for tr in trs)
 
 
+def test_synthesize_pixel_readings_boundary_count_interp_and_guards():
+    """점수 불변 + 이닝 정방향 경계에서만 동일 (half, bases, outs) 단조 카운트 증가를 보간한다."""
+    from app.adapters.video.scorebug_reader import synthesize_pixel_readings
+
+    def r(t, inning=1, half="bot", outs=2, bases=(), b=0, s=0, away=0, home=0, read_t=None):
+        row = {"t": t, "inning": inning, "half": half, "balls": b, "strikes": s,
+               "outs": outs, "bases": list(bases), "away": away, "home": home}
+        if read_t is not None:
+            row["read_t"] = read_t
+        return row
+
+    # 1. 정상 승격: 1회말 2사 1루 0-0 → 2-2 화소 관측 → 2회말 0사 빈루 1-0(점수 불변)
+    st_ok = (
+        [((1,), 2, (0, 0), "bot")] * 2
+        + [((1,), 2, (1, 1), "bot")] * 2
+        + [((1,), 2, (2, 2), "bot")] * 2
+        + [None] * 6
+        + [((), 0, (1, 0), "bot")] * 3
+    )
+    out = synthesize_pixel_readings(
+        [r(100.0, inning=1, half="bot", outs=2, bases=[1], b=0, s=0),
+         r(115.0, inning=2, half="bot", outs=0, bases=[], b=1, s=0)],
+        st_ok, 100.0,
+    )
+    added = [(x["t"], x["inning"], x["half"], x["balls"], x["strikes"])
+             for x in out if x.get("pixel_interp")]
+    assert added == [(102.5, 1, "bot", 1, 1), (104.5, 1, "bot", 2, 2)]
+
+    # 2. 반례: 득점 변화 구간(away/home 불일치)은 적시타 후 동일 주자 모양 가능 → 차단
+    out_scored = synthesize_pixel_readings(
+        [r(100.0, inning=6, half="bot", outs=2, bases=[1, 2], b=0, s=2, away=2, home=7),
+         r(115.0, inning=7, half="top", outs=0, bases=[], b=0, s=0, away=2, home=8)],
+        [((1, 2), 2, (1, 2), "bot")] * 4, 100.0,
+    )
+    assert not any(x.get("pixel_interp") for x in out_scored)
+
+    # 3. 반례: 이닝 역행 VLM 오독(5t → 2t) 차단
+    out_back = synthesize_pixel_readings(
+        [r(100.0, inning=5, half="top", outs=2, bases=[1], b=1, s=1),
+         r(110.0, inning=2, half="top", outs=2, bases=[1], b=2, s=1)],
+        [((1,), 2, (2, 1), "top")] * 4, 100.0,
+    )
+    assert not any(x.get("pixel_interp") for x in out_back)
+
+    # 4. 반례: half=None(3-튜플 포함), 이닝 점프(delta>=2) 공백(>1초), 1초 원시 상태 이탈,
+    #    중간 mark, 카운트 리셋, 인접 반 이닝 긴 공백(>12s)이면 즉시 차단
+    # (a) half=None 우회 차단 (3-튜플/미확정 half)
+    st_no_half = [((), 0, (1, 2))] * 3
+    assert not any(x.get("pixel_interp") for x in synthesize_pixel_readings(
+        [r(100.0, inning=1, half="top", outs=0, bases=[]),
+         r(115.0, inning=1, half="bot", outs=1, bases=[])], st_no_half, 100.0))
+
+    # (b) 이닝 점프(1회말 → 2회말, delta=2)에서 연속 None > 1초(컷 전환)는 차단
+    st_jump_gap = [((1,), 2, (0, 0), "bot")] * 2 + [None] * 3 + [((1,), 2, (2, 2), "bot")] * 2
+    assert not any(x.get("pixel_interp") for x in synthesize_pixel_readings(
+        [r(100.0, inning=1, half="bot", outs=2, bases=[1]),
+         r(115.0, inning=2, half="bot", outs=0, bases=[])], st_jump_gap, 100.0))
+    # 반대로 인접 반 이닝(1회말 → 2회초, delta=1)은 half가 반대라 3초 공백 뒤에도 안전 보간
+    out_adj = synthesize_pixel_readings(
+        [r(100.0, inning=1, half="bot", outs=2, bases=[1]),
+         r(115.0, inning=2, half="top", outs=0, bases=[])], st_jump_gap, 100.0)
+    assert [(x["t"], x["balls"], x["strikes"]) for x in out_adj if x.get("pixel_interp")] == [
+        (105.5, 2, 2)
+    ]
+
+    # (c) min_len 미만 1초짜리 원시 상태 변화(다른 half·다른 bases/outs) 감지 시 즉시 차단
+    st_1s_half = (
+        [((1,), 2, (0, 0), "bot")] * 2
+        + [((), 0, (0, 0), "top")]  # 1초만 다른 half
+        + [((1,), 2, (2, 2), "bot")] * 2
+    )
+    assert not any(x.get("pixel_interp") for x in synthesize_pixel_readings(
+        [r(100.0, inning=1, half="bot", outs=2, bases=[1]),
+         r(115.0, inning=2, half="top", outs=0, bases=[])], st_1s_half, 100.0))
+
+    st_1s_bo = (
+        [((1,), 2, (0, 0), "bot")] * 2
+        + [((1, 2), 2, (0, 0), "bot")]  # 1초만 다른 주자
+        + [((1,), 2, (2, 2), "bot")] * 2
+    )
+    assert not any(x.get("pixel_interp") for x in synthesize_pixel_readings(
+        [r(100.0, inning=1, half="bot", outs=2, bases=[1]),
+         r(115.0, inning=2, half="top", outs=0, bases=[])], st_1s_bo, 100.0))
+
+    # (d) 중간 mark(삼진 표시) 판독 이후 보간 차단
+    st_after_mark = [((1,), 2, (0, 0), "bot")] * 2 + [None] * 2 + [((1,), 2, (2, 2), "bot")] * 2
+    marked_seq = [
+        r(100.0, inning=1, half="bot", outs=2, bases=[1]),
+        {**r(103.0, inning=1, half="bot", outs=2, bases=[1]), "mark": "strikeout"},
+        r(115.0, inning=2, half="top", outs=0, bases=[]),
+    ]
+    assert not any(x.get("pixel_interp") for x in synthesize_pixel_readings(
+        marked_seq, st_after_mark, 100.0))
+
+    # (e) 카운트 리셋(restamp 걸침 포함) 차단 및 restamp 이후 유효 카운트 정상 보간
+    st_reset = ([((1,), 2, (1, 1), "bot")] * 2 + [((1,), 2, (0, 0), "bot")] * 2
+                + [((1,), 2, (2, 2), "bot")] * 2)
+    assert not any(x.get("pixel_interp") for x in synthesize_pixel_readings(
+        [r(100.0, inning=1, half="bot", outs=2, bases=[1], b=1, s=1),
+         r(112.0, inning=2, half="top", outs=0, bases=[])], st_reset, 100.0))
+    # restamp로 앞당겨진 read_t(103.5)에 걸친 리셋 run(102.5..104.5 0-0)도 리셋으로 즉시 중단
+    st_reset_span = ([((1,), 2, (1, 1), "bot")] * 2 + [((1,), 2, (0, 0), "bot")] * 3
+                     + [((1,), 2, (2, 2), "bot")] * 2)
+    assert not any(x.get("pixel_interp") for x in synthesize_pixel_readings(
+        [r(100.0, inning=1, half="bot", outs=2, bases=[1], b=1, s=1, read_t=103.5),
+         r(112.0, inning=2, half="top", outs=0, bases=[])], st_reset_span, 100.0))
+
+    st_restamp_ok = (
+        [((1,), 2, (0, 0), "bot")] * 2 + [None] * 14
+        + [((1,), 2, (0, 0), "bot")] * 2 + [((1,), 2, (2, 2), "bot")] * 2
+    )
+    out_rs_ok = synthesize_pixel_readings(
+        [r(100.0, inning=1, half="bot", outs=2, bases=[1], b=0, s=0, read_t=116.5),
+         r(125.0, inning=2, half="top", outs=0, bases=[])], st_restamp_ok, 100.0)
+    assert [(x["t"], x["balls"], x["strikes"]) for x in out_rs_ok if x.get("pixel_interp")] == [
+        (118.5, 2, 2)
+    ]
+
+    # (f) 인접 반 이닝이라도 BOUNDARY_COUNT_MAX_GAP(>12s) 공백 차단
+    st_gap = [None] * 14 + [((1,), 2, (2, 2), "bot")] * 2
+    assert not any(x.get("pixel_interp") for x in synthesize_pixel_readings(
+        [r(100.0, inning=1, half="bot", outs=2, bases=[1]),
+         r(120.0, inning=2, half="top", outs=0, bases=[])], st_gap, 100.0))
+
+    # 5. 반례: away/home 결측(None)·음수 차단
+    bad_score = [
+        {**r(100.0, inning=1, half="bot", outs=2, bases=[1]), "away": None, "home": None},
+        {**r(115.0, inning=2, half="top", outs=0, bases=[]), "away": None, "home": None},
+    ]
+    assert not any(x.get("pixel_interp") for x in synthesize_pixel_readings(
+        bad_score, st_ok, 100.0))
+
+
+def test_pixel_states_emits_half_when_decoded_and_plan_state_changes_compat(tmp_path, monkeypatch):
+    """pixel_states는 decode_half 판독 시 4-튜플을 싣고 plan_state_changes는 3/4-튜플을 호환한다."""
+    import io
+
+    import app.adapters.video.scorebug_reader as sr
+    from app.adapters.video.scorebug_reader import plan_state_changes
+
+    px = _token_pixels(monkeypatch, sr, {b"A": ([1], 1)})
+    stream = px(b"A") * 2
+
+    class FakeProc:
+        def __init__(self, *args, **kwargs):
+            self.stdout = io.BytesIO(stream)
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(sr.subprocess, "Popen", FakeProc)
+    monkeypatch.setattr(sr, "decode_half", lambda *a: "top")
+    reader = sr.ScorebugReader("K", "http://x", "m", layout=_bar_layout(tmp_path))
+    thumbs = [_thumb(50, 120), _thumb(50, 120)]
+    assert reader.pixel_states("g.mp4", 0.0, 2.0, thumbs, 0) == [
+        ((1,), 1, None, "top"), ((1,), 1, None, "top")
+    ]
+    # 3-튜플과 4-튜플이 섞여도 plan_state_changes가 동일 (bases, outs, cnt)로 병합하고
+    # 1-튜플 비정상 원소는 안전하게 건너뛴다
+    mixed = [((1,), 1, None, "top"), ((1,), 1, None), ((1,), 1, None, "top"), ((),)]
+    assert plan_state_changes(mixed, []) == [(0, 1)]
+
+
 def test_layout_pitch_crop_used_only_for_v3(tmp_path):
     """Layout.pitch_crop 검증 및 READ_PROMPT_V3에서만 확장 크롭 사용(v2는 기존 crop 불변)."""
     import json

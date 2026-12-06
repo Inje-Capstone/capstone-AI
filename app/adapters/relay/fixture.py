@@ -68,6 +68,7 @@ def _parse_fixture(path: Path) -> Optional[GameFeed]:
         has_video=bool(game.get("has_video", False)),
         unavailable_reason=game.get("unavailable_reason"),
         video_duration_sec=int(game.get("video_duration_sec", 0)),
+        video_url=game.get("video_url") or None,
         relay_video_offset_sec=int(game.get("relay_video_offset_sec", 0)),
         final_away=final.get("away"),
         final_home=final.get("home"),

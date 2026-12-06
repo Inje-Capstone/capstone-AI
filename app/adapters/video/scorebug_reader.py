@@ -11,6 +11,7 @@
 """
 
 import base64
+import math
 import subprocess
 import tempfile
 import threading
@@ -204,17 +205,20 @@ def plan_state_changes(states: Sequence[Optional[tuple]],
     i, n = 0, len(states)
     while i < n:
         s = states[i]
-        if s is None:
+        if s is None or len(s) < 2:
             i += 1
             continue
+        s_key = s[:3]
         j = i
-        while j + 1 < n and states[j + 1] == s:
+        while (j + 1 < n and states[j + 1] is not None
+               and len(states[j + 1]) >= 2 and states[j + 1][:3] == s_key):
             j += 1
         if j - i + 1 >= min_len:
-            seen = any(i - 1 <= t <= j + 1 and (tuple(b), o) == (s[0], s[1]) for t, b, o in reads)
-            if s != prev and not seen:
-                found.append((i, prev is None or (s[0], s[1]) != (prev[0], prev[1])))
-            prev = s
+            seen = any(i - 1 <= t <= j + 1 and (tuple(b), o) == (s_key[0], s_key[1])
+                       for t, b, o in reads)
+            if s_key != prev and not seen:
+                found.append((i, prev is None or (s_key[0], s_key[1]) != (prev[0], prev[1])))
+            prev = s_key
         i = j + 1
     if limit is not None and len(found) > limit:
         major = [f for f in found if f[1]][: max(0, limit)]
@@ -280,6 +284,60 @@ def restamp_to_states(readings: Sequence[dict[str, Any]], states: Sequence[Optio
 
 COUNT_INTERP_OFFSET = 0.5  # 볼카운트 전용 변화(다음 공 before)는 1fps 프레임 중심 시각
 INTERP_MIN_GAP = 2.0  # 인접 VLM 판독 간격이 이 이상일 때만 중간 로컬 화소 보간
+# 점수 불변 인접 반 이닝 경계(n_ord - p_ord == 1)에서 허용 최대 화소 공백(초)
+BOUNDARY_COUNT_MAX_GAP = 12.0
+# 동일 half 이닝 점프(n_ord - p_ord >= 2)에서는 점수판이 끊기지 않은 연속 관측만 허용(최대 None 초)
+BOUNDARY_JUMP_MAX_NONE = 1
+
+
+def _half_index(r: dict[str, Any]) -> Optional[int]:
+    """이닝·초/말을 연속 반 이닝 순번(0=1회초, 1=1회말, ...)으로 변환한다. 비정상이면 None."""
+    inn, half = r.get("inning"), r.get("half")
+    if isinstance(inn, bool) or not isinstance(inn, int) or inn < 1 or half not in ("top", "bot"):
+        return None
+    return (inn - 1) * 2 + (0 if half == "top" else 1)
+
+
+def _int_in(val: Any, lo: int, hi: int) -> Optional[int]:
+    if isinstance(val, bool) or not isinstance(val, int) or not (lo <= val <= hi):
+        return None
+    return val
+
+
+def _nonneg_int(val: Any) -> Optional[int]:
+    if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+        return None
+    return val
+
+
+def _boundary_gap_broken(
+    states: Sequence[Optional[tuple]],
+    lo_idx: int,
+    hi_idx: int,
+    prev_half: str,
+    prev_bo: tuple[tuple[int, ...], int],
+    jumped: bool,
+) -> bool:
+    """이닝 경계 스캔 구간 [lo_idx, hi_idx) 원시 화소에서 경계 이탈·컷 전환이 있었는지 확인한다.
+
+    `min_len` 미만 1초짜리 다른 half·(bases, outs) 상태나, 동일 half 이닝 점프(`jumped`)에서의
+    점수판 소실(연속 None > BOUNDARY_JUMP_MAX_NONE)을 감지해 다음 이닝 카운트 오부착을 차단한다.
+    """
+    none_run = 0
+    for idx in range(max(0, lo_idx), min(len(states), hi_idx)):
+        raw = states[idx]
+        if raw is None:
+            none_run += 1
+            if jumped and none_run > BOUNDARY_JUMP_MAX_NONE:
+                return True
+            continue
+        none_run = 0
+        parsed = _state_parts(raw)
+        if parsed is None:
+            return True
+        if parsed[3] != prev_half or (parsed[0], parsed[1]) != prev_bo:
+            return True
+    return False
 
 
 def _norm_bases(raw: Any) -> Optional[tuple[int, ...]]:
@@ -329,14 +387,15 @@ def synthesize_pixel_readings(
     start: float,
     min_len: int = STATE_MIN_SEC,
 ) -> list[dict[str, Any]]:
-    """인접 VLM 판독 사이 (inning, half, away, home)이 같을 때 로컬 화소 상태 변화를 보간한다.
+    """인접 VLM 판독 사이의 로컬 화소 상태 변화를 보간한다.
 
     VLM 추가 호출(API 0회) 없이 1fps 화소 상태(`pixel_states`)에서 `min_len`초 이상 안정적으로
-    관측된 중간 볼카운트·주자·아웃 상태를 채워 8초 공백·`max_reads` 소진·503 실패로 빠진
-    중간 상태를 복원한다. 이닝·초/말·점수는 야구 규칙상 단조 증가이므로 양 끝 VLM 판독이 같으면
-    사이 구간 값도 동일함이 보장된다. 아웃·주자수+아웃·카운트 단조성과 `read_t` 이후 경계를
-    검증하고, 볼카운트 전용 변화는 +0.5초, 주자·아웃 변화는 `restamp_to_states`와 같은 +1.0초로
-    찍는다.
+    관측된 중간 상태를 채워 8초 공백·`max_reads` 소진·503 실패로 빠진 중간 상태를 복원한다.
+    - 동일 (inning, half, away, home) 구간: 볼카운트·주자·아웃 단조성과 `read_t` 경계를 검증해
+      보간한다(볼카운트 전용 +0.5초, 주자·아웃 변화 +1.0초).
+    - 점수 불변(away, home 동일) + 이닝 정방향 경계: `decode_half`가 `prev.half`와 일치하고
+      중간 원시 화소 변화·삼진 표시(mark)·카운트 리셋이 없는 직전 타석 단조 카운트 증가만
+      보간한다(인접 반 이닝은 공백 <=12초, 이닝 점프는 연속 None <=1초로 컷 전환을 차단한다).
     """
     if min_len < 1:
         raise ValueError(f"min_len은 1 이상이어야 한다: {min_len}")
@@ -369,38 +428,103 @@ def synthesize_pixel_readings(
         return ordered
 
     added: list[dict[str, Any]] = []
+    mark_times = [float(r["t"]) for r in ordered if r.get("mark")]
     for prev, nxt in zip(clean, clean[1:]):
-        if (prev["inning"], prev["half"], prev["away"], prev["home"]) != (
-            nxt["inning"], nxt["half"], nxt["away"], nxt["home"]
-        ):
-            continue
         p_t, n_t = float(prev["t"]), float(nxt["t"])
         if n_t - p_t < INTERP_MIN_GAP:
             continue
         prev_bases = _norm_bases(prev.get("bases"))
         nxt_bases = _norm_bases(nxt.get("bases"))
-        prev_outs, nxt_outs = prev.get("outs"), nxt.get("outs")
-        if (
-            prev_bases is None
-            or nxt_bases is None
-            or isinstance(prev_outs, bool)
-            or isinstance(nxt_outs, bool)
-            or not isinstance(prev_outs, int)
-            or not isinstance(nxt_outs, int)
-            or not (0 <= prev_outs <= 2 and 0 <= nxt_outs <= 2)
-        ):
+        prev_outs = _int_in(prev.get("outs"), 0, 2)
+        nxt_outs = _int_in(nxt.get("outs"), 0, 2)
+        prev_b = _int_in(prev.get("balls"), 0, 3)
+        prev_s = _int_in(prev.get("strikes"), 0, 2)
+        if prev_bases is None or prev_outs is None or prev_b is None or prev_s is None:
+            continue
+        prev_read_t = float(prev["read_t"]) if prev.get("read_t") is not None else p_t
+
+        p_away = _nonneg_int(prev.get("away"))
+        p_home = _nonneg_int(prev.get("home"))
+        n_away = _nonneg_int(nxt.get("away"))
+        n_home = _nonneg_int(nxt.get("home"))
+        same_score = (p_away is not None and p_home is not None
+                      and (p_away, p_home) == (n_away, n_home))
+        same_half = (prev.get("inning"), prev.get("half")) == (nxt.get("inning"), nxt.get("half"))
+        if not same_score:
+            continue
+        if not same_half:
+            # 점수 불변 + 이닝 정방향 경계: prev 실제 판독 시각(anchor_t) 직후부터 half가
+            # 명시적으로 일치하고 원시 화소 변화·삼진 표시(mark)·카운트 리셋이 없는 단조 카운트
+            # 증가만 보간한다. 인접 반 이닝(delta==1)은 다음 half가 반대라 물리 분리되고,
+            # 이닝 점프(delta>=2)는 점수판 소실(None > 1초) 시 즉시 중단해 다음 이닝 혼입 차단.
+            p_ord, n_ord = _half_index(prev), _half_index(nxt)
+            if p_ord is None or n_ord is None or n_ord <= p_ord:
+                continue
+            jumped = n_ord - p_ord >= 2
+            prev_bo = (prev_bases, prev_outs)
+            anchor_t = max(p_t, prev_read_t)
+            first_mark = next((mt for mt in mark_times if p_t < mt < n_t), None)
+            upper_t = min(n_t - 0.1, first_mark) if first_mark is not None else n_t - 0.1
+            if anchor_t >= upper_t:
+                continue
+            cur_b, cur_s = prev_b, prev_s
+            last_t = p_t
+            last_seen_end = anchor_t
+            scan_idx = max(0, math.floor(anchor_t - start - COUNT_INTERP_OFFSET) + 1)
+            for r0, r1, bases, outs, cnt, half in runs:
+                t_syn = round(start + r0 + COUNT_INTERP_OFFSET, 2)
+                t_end = round(start + r1 + COUNT_INTERP_OFFSET, 2)
+                if t_end <= anchor_t:
+                    continue
+                if t_syn >= upper_t:
+                    break
+                if _boundary_gap_broken(states, scan_idx, r0, prev["half"], prev_bo, jumped):
+                    break
+                if half != prev["half"] or (bases, outs) != prev_bo:
+                    break
+                if t_syn - last_seen_end > BOUNDARY_COUNT_MAX_GAP:
+                    break
+                scan_idx = r1 + 1
+                last_seen_end = t_end
+                if cnt is None:
+                    continue
+                b, st_c = cnt
+                if b < cur_b or st_c < cur_s:
+                    break  # 카운트 리셋 — 새 타석·이닝 전환 가능성으로 즉시 중단
+                if t_syn < prev_read_t - 0.5 or (b, st_c) == (cur_b, cur_s):
+                    continue
+                t_use = max(round(last_t + 0.5, 2), t_syn)
+                if not (last_t < t_use < upper_t):
+                    continue
+                cur_b, cur_s = b, st_c
+                last_t = t_use
+                added.append({
+                    "t": t_use,
+                    "inning": prev["inning"],
+                    "half": prev["half"],
+                    "balls": b,
+                    "strikes": st_c,
+                    "outs": prev_outs,
+                    "bases": list(prev_bases),
+                    "away": prev["away"],
+                    "home": prev["home"],
+                    "pixel_interp": True,
+                })
+            continue
+
+        nxt_b = _int_in(nxt.get("balls"), 0, 3)
+        nxt_s = _int_in(nxt.get("strikes"), 0, 2)
+        if nxt_bases is None or nxt_outs is None or nxt_b is None or nxt_s is None:
             continue
         prev_bo = (prev_bases, prev_outs)
         nxt_bo = (nxt_bases, nxt_outs)
-        prev_read_t = float(prev["read_t"]) if prev.get("read_t") is not None else p_t
         nxt_read_t = float(nxt["read_t"]) if nxt.get("read_t") is not None else n_t
-        nxt_b, nxt_s = int(nxt["balls"]), int(nxt["strikes"])
         nxt_full = (nxt_bases, nxt_outs, nxt_b, nxt_s)
         nxt_mass = len(nxt_bases) + nxt_outs
 
         # 구간 내 직전 발행 상태를 추적해 다중 run 간 단조성·시각 순서를 보장한다
         cur_bases, cur_outs = prev_bases, prev_outs
-        cur_b, cur_s = int(prev["balls"]), int(prev["strikes"])
+        cur_b, cur_s = prev_b, prev_s
         last_t = p_t
         for r0, r1, bases, outs, cnt, half in runs:
             if half and half != prev["half"]:
@@ -684,7 +808,7 @@ class ScorebugReader:
     def pixel_states(self, video: Path, start: float, duration: float,
                      thumbs: Sequence[bytes], ref: int) -> list[Optional[tuple]]:
         """[start, start+duration)를 1초마다(썸네일과 같은 fps=1) 화소로 읽은
-        (주자, 아웃, 점 볼카운트).
+        (주자, 아웃, 점 볼카운트[, 초/말]). `decode_half`가 판독되면 4-튜플, 아니면 3-튜플.
 
         점수판이 안 보일 법한 초(visible이 거짓)·바탕 색이 안 맞는 초는 None.
         ffmpeg 한 번으로 흘려 읽는다.
@@ -716,7 +840,10 @@ class ScorebugReader:
                     continue
                 sample = rgb_sampler(px, RGB_W, RGB_H)
                 bases, outs = decode(self.layout, sample)
-                states.append((tuple(bases), outs, decode_count(self.layout, sample)))
+                cnt = decode_count(self.layout, sample)
+                half = decode_half(self.layout, px, RGB_W, RGB_H)
+                states.append((tuple(bases), outs, cnt, half) if half is not None
+                              else (tuple(bases), outs, cnt))
         finally:
             if proc.stdout is not None:
                 proc.stdout.close()
@@ -901,7 +1028,7 @@ class ScorebugReader:
                 # 판독 시각을 그 주자·아웃이 처음 보인 초로(restamp_to_states)
                 restamp_to_states(readings, states, start)
                 readings.sort(key=lambda r: r["t"])
-                # VLM 호출 0회: 인접 동일 이닝·점수 사이의 빠진 로컬 화소 상태 보간
+                # VLM 호출 0회: 동일 이닝·점수 구간 및 점수 불변 이닝 경계 로컬 화소 상태 보간
                 readings = synthesize_pixel_readings(readings, states, start)
         except (subprocess.CalledProcessError, VideoAnalyzerError) as exc:
             raise VideoAnalyzerError(f"점수판 판독 실패: {exc}") from exc

@@ -1179,6 +1179,17 @@
           "video_duration_sec": {
             "title": "Video Duration Sec",
             "type": "integer"
+          },
+          "video_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video Url"
           }
         },
         "required": [

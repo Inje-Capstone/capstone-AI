@@ -66,6 +66,26 @@ def test_list_games_marks_video_availability(client):
     assert game["id"] == GAME_ID
     assert game["has_video"] is True
     assert game["score_text"] == "두산 3 : 5 LG"
+    assert game["video_url"] is None  # 원본 영상 주소가 없는 경기 — 프론트 설정으로 재생
+
+
+def test_list_games_passes_original_video_url(client, monkeypatch, tmp_path):
+    """영상 판정 경기는 원본 영상 주소(공식 채널 유튜브)를 같이 내보낸다.
+
+    서버엔 영상 파일을 올리지 않는다.
+    """
+    import json
+
+    fixtures = tmp_path / "fixtures"
+    raw = json.loads(DEMO_FIXTURE.read_text(encoding="utf-8"))
+    raw["game"] = {**raw["game"], "id": "20251022SSHH",
+                   "video_url": "https://www.youtube.com/watch?v=d4gSvm9vebQ"}
+    (fixtures / "video_20251022SSHH.json").write_text(
+        json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    reset_services()
+    games = {g["id"]: g for g in client.get("/api/games").json()}
+    assert games["20251022SSHH"]["video_url"] == "https://www.youtube.com/watch?v=d4gSvm9vebQ"
+    assert games[GAME_ID]["video_url"] is None
 
 
 def test_unknown_game_is_404(client):

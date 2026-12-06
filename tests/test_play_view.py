@@ -159,11 +159,17 @@ def test_resolve_pitch_view_uses_camera_hold_duration_physics():
     assert resolve_pitch_view(IN_PLAY, 10.0, 12.0, 16.0) == NO_PLAY
     assert resolve_pitch_view(IN_PLAY, 10.0, 12.0, 15.99) == IN_PLAY
 
-    # 3. 반례 가드: 와인드업 < 1.0s(초반 가짜 스윙) · 멀티피치(>10s) · 결측/비정상 시각
+    # 3. 반례 가드: 와인드업 < 1.0s(초반 가짜 스윙) · 멀티피치 · 결측/비정상 시각
     assert resolve_pitch_view(IN_PLAY, 542.28, 542.52, 546.53) == IN_PLAY
     assert resolve_pitch_view(None, 10.0, 10.5, 14.0) is None
+    # IN_PLAY 덮어쓰기는 >10s 롱 샷 차단(2구 이상 끝 타구 보호), 미판정은 긴 와인드업(<=20s) +
+    # 단일 투구 hold(3~10s)만 허용(hold > 10s 멀티피치 롱 샷 차단)
     assert resolve_pitch_view(IN_PLAY, 10.0, 12.0, 20.5) == IN_PLAY
-    assert resolve_pitch_view(None, 10.0, 12.0, 20.5) is None
+    assert resolve_pitch_view(None, 159.9, 168.3, 171.4) == NO_PLAY
+    assert resolve_pitch_view(VIEW_UNKNOWN, 10.0, 18.0, 22.7) == NO_PLAY
+    assert resolve_pitch_view(None, 10.0, 20.0, 30.0) == NO_PLAY  # shot=20s, hold=10s 경계
+    assert resolve_pitch_view(None, 10.0, 12.0, 30.0) is None  # hold=18s > 10s 멀티피치 차단
+    assert resolve_pitch_view(None, 10.0, 20.0, 30.1) is None  # shot=20.1s > 20s 차단
     assert resolve_pitch_view(IN_PLAY, None, 12.0, 17.0) == IN_PLAY
     assert resolve_pitch_view(None, float("nan"), 12.0, 17.0) is None
     assert resolve_pitch_view(None, float("inf"), 12.0, 17.0) is None
