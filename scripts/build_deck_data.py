@@ -22,6 +22,7 @@ import csv
 import json
 import math
 import re
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
@@ -192,6 +193,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--cells", type=Path, default=None, help="exp_score2.py 칸별 채점 JSON")
     args = parser.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows 콘솔(cp949)에서도 출력이 깨지지 않게
 
     summary_path = DECK / "cells_summary.json"
     if args.cells:

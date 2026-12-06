@@ -2098,6 +2098,72 @@ def test_strikeout_when_the_two_strike_count_was_never_read():
     assert one(before, after, cues).code == "out"
 
 
+def test_swing_without_contact_then_only_the_batter_out_is_a_strikeout_without_words():
+    """2025 준PO 4차전 8회초 한유섬 — 2스트라이크를 못 본 타석(하이라이트가 공을 건너뜀).
+    직전 상태를 읽은 뒤 시작한 투구 화면에서 휘둘렀는데 공이 안 맞았고(투구 2초 뒤 클로즈업)
+    주자 그대로 타자만 아웃, 새 판독이 다음 타자 0스트라이크(그 스윙은 새 타자 것이 아니다)면
+    해설에 '삼진'이 없어도 삼진이다."""
+    corners = (True, False, True)
+    before, after = R(0, outs=1, bases=corners), R(10, outs=2, bases=corners)
+    swing = [Cue(2, "shot_start", "[관절] 투구 화면 시작"),
+             Cue(4, "pitch_seen", "[관절] 투구 순간"), Cue(4, "swing", "[관절] 스윙")]
+    j = one(before, after, swing + [_view(6, "no_play")])
+    assert (j.code, j.detail.get("inferred")) == ("strikeout", True)
+    # 3아웃으로 반 이닝이 바뀌어도(2025 준PO 1차전 6회말 에레디아)
+    k3 = one(R(0, outs=2, strikes=1, bases=FIRST), R(10, half="bot"), swing + [_view(6, "no_play")])
+    assert k3.code == "strikeout"
+    # 막는 조건: 늦은 클로즈업(공을 따라간 투구 화면 뒤 수비수 — 2025 PO 4차전 중견수 뜬공 3.1초)
+    assert one(before, after, swing + [_view(7, "no_play")]).code == "out"
+    # 새 타자가 이미 스트라이크 — 그 스윙이 새 타자 헛스윙일 수 있다
+    assert one(before, R(10, outs=2, strikes=1, bases=corners),
+               swing + [_view(6, "no_play")]).code == "out"
+    # 화면을 못 가렸다 · 넓은 화면(타구)
+    assert one(before, after, swing + [_view(6, "view_unknown")]).code == "out"
+    assert one(before, after, swing + [_view(6, "in_play")]).code == "out"
+    # 안 휘둘렀다
+    assert one(before, after, swing[:2] + [Cue(4, "no_swing", "[관절] 안 침"),
+                                           _view(6, "no_play")]).code == "out"
+    # 전이 안에 본 투구가 둘 — 앞 공 스윙에 뒤 공이 섞였을 수 있다
+    two = [Cue(1, "pitch_seen", "[관절] 투구 순간"), *swing, _view(6, "no_play")]
+    assert one(before, after, two).code == "out"
+    # 주자가 바뀌었다 — 타자 아웃만이 아니다
+    assert one(before, R(10, outs=2, bases=(True, True, False)),
+               swing + [_view(6, "no_play")]).code != "strikeout"
+
+
+def test_review_guards_on_the_silent_swing_strikeout():
+    """독립 리뷰 — 말 없는 스윙 삼진 추정이 엉뚱한 곳에서 서지 않게."""
+    cues = [Cue(4, "pitch_seen", "[관절] 투구 순간"), Cue(4, "swing", "[관절] 스윙"),
+            _view(6, "no_play")]
+    before, after = R(0, outs=1, strikes=1), R(10, outs=2)
+    # 투구 화면이 직전 상태를 마지막으로 읽기 전에 시작했다 — 그 카운트(1스트라이크)는 이 공 직전
+    # 카운트라 이 공이 3스트라이크일 수 없다
+    assert one(before, after, [Cue(-1, "shot_start", "")] + cues).code == "out"
+    # 투구 화면 시작을 못 봤다(관절 없음·화면 경계 못 잼)
+    assert one(before, after, cues).code == "out"
+    # 반 이닝을 끝낸 아웃에 주자가 미끄러져 태그됐다 — 도루 실패일 수 있다
+    shot = [Cue(2, "shot_start", "")]
+    third = (R(0, outs=2, strikes=1, bases=FIRST), R(10, half="bot"))
+    assert one(*third, shot + cues).code == "strikeout"
+    assert one(*third, shot + cues + [Cue(5, "slide_tag", "[관절] 태그")]).code != "strikeout"
+
+
+def test_inferred_strikeout_yields_to_commentary_describing_a_batted_ball():
+    """한국시리즈 2차전 3회말 — 번트(2루 포스아웃, 타자 1루)는 스윙·투구 뒤 클로즈업으로 잡혀 영상만
+    보면 말 없는 삼진 추정과 모양이 같다. 해설이 그 공의 타구를 말하면 추정 삼진을 접는다."""
+    cues = [Cue(2, "shot_start", ""), Cue(4, "pitch_seen", "[관절] 투구 순간"),
+            Cue(4, "swing", "[관절] 스윙"), _view(5, "no_play")]
+    before, after = R(0, strikes=1, bases=FIRST), R(10, outs=1, bases=FIRST)
+    assert one(before, after, cues).code == "strikeout"
+    (j,) = judge_checked(twice(before, after),
+                         cues + [Cue(10, "speech", "그리고 이 타구는 1루수가 잡아 냅니다")])
+    assert (j.code, j.detail["check"], j.detail["video_code"]) == ("out", "refined", "strikeout")
+    # 해설이 타구를 말하지 않으면 — 다른 말에 섞인 낱말('놓쳤', '내야 합니다')도 — 영상 추정 그대로
+    for talk in ("선두 타자입니다", "타이밍을 놓쳤습니다", "점수를 내야 합니다"):
+        (k,) = judge_checked(twice(before, after), cues + [Cue(10, "speech", talk)])
+        assert k.code == "strikeout", talk
+
+
 def test_review_guards_on_the_new_ks5_rules():
     """독립 리뷰 — 새 규칙이 엉뚱한 곳에서 서지 않게."""
     # 외야수가 '안타'를 잡아 송구한 아웃은 희생플라이가 아니다. 3루 주자가 없으면 보지 않는다

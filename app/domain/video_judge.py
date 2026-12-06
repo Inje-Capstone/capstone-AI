@@ -996,6 +996,35 @@ def judge_transition(
         k = _speech(in_window, "삼진")
         if swung and k and not _has(near, "contact"):
             return make("result", "strikeout", 0.5, [k, swung])
+        # 말이 없어도 — 휘둘렀는데 공이 안 맞은(투구 뒤 클로즈업) 공 뒤에 주자 그대로 타자만
+        # 아웃이면 3스트라이크다. 점수판은 하이라이트가 건너뛴 공 때문에 2스트라이크를 못 보였을
+        # 뿐이다. 그 스윙이 다음 타자 공일 수 있어 — 휘두른 공은 그 타자에게 스트라이크를 남기므로 —
+        # 새 상태가 0스트라이크(다음 타자가 휘두른 적 없음)이거나 반 이닝이 바뀐 때만 본다.
+        # 전이 안에 본 투구가 그 하나뿐이어야 한다(앞 공 스윙에 뒤 공 타구가 섞이지 않게).
+        # 클로즈업은 투구 QUICK_CLOSE_SEC 안에 와야 한다 — 늦은 클로즈업은 공을 따라간 투구 화면 뒤
+        # 수비수 얼굴일 수 있다(2025 PO 4차전 6회초 중견수 뜬공 3.1초). 그 공과 다음 조각 해설이
+        # 타구·번트를 말하면 공이 맞은 것이다(한국시리즈 2차전 3회말 번트 2루 포스아웃 — 번트는
+        # 스윙·클로즈업으로 잡힌다).
+        # (2025 준PO 4차전 8회초 한유섬·2025 준PO 1차전 6회말 에레디아·PO 3차전 5회초 — 해설에
+        # '삼진'이 안 잡힘)
+        # 그 스윙 투구 화면은 직전 상태를 마지막으로 읽은 뒤에 시작했어야 한다 — 같은 화면 안에서
+        # 읽은 카운트(1스트라이크 등)는 그 공 직전 카운트라 그 공이 3스트라이크일 수 없다(건너뛴
+        # 공이 없다). 주자가 미끄러져 들어오거나 태그됐으면 반 이닝을 끝낸 아웃이 도루 실패·견제사일
+        # 수 있다(독립 리뷰)
+        pitches_in = [c for c in cues if c.kind == PITCH_SEEN and tr.before.t < c.t <= tr.t]
+        last_read = max(tr.before.t,
+                        tr.before_seen if tr.before_seen is not None else tr.before.t)
+        new_shot = swung is not None and any(
+            c.kind == VIEW_START and last_read < c.t < swung.t for c in cues)
+        runner_play = any(c.kind in ("slide", "slide_tag", "pickoff_throw")
+                          and tr.before.t < c.t <= tr.t for c in cues)
+        if (swung and no_play is not None and no_play.t - swung.t <= QUICK_CLOSE_SEC
+                and len(pitches_in) <= 1 and new_shot and not runner_play
+                and (tr.half_change or tr.after.strikes == 0)
+                and not _has(near, "contact")
+                and not _speech([c for c in cues if c.kind == "speech"
+                                 and swung.t - piece < c.t <= swung.t + piece], *BATTED_WORDS)):
+            return make("result", "strikeout", 0.5, [swung, no_play], inferred=True)
     # 직전 상태가 보이기 전의 다이빙은 앞 플레이(다시보기)다 — 외야 다이빙 캐치 다시보기가 다음
     # 타석 땅볼·안타를 '몸을 던진 수비'로 만들었다(삼성-LG, 2026-11-08)
     dive = _has([c for c in near if c.t > tr.before.t], "dive")
@@ -1075,6 +1104,14 @@ NOT_WALK_PLAY = (
     "타구", "땅볼", "뜬공", "라인드라이브", "내야", "외야",
     "번트", "쳤", "때렸", "송구", "세이프", "실책", "에러",
 )
+# 공이 맞은 플레이를 묘사하는 말 — '말 없는 스윙 삼진' 추정을 접는 데만 쓴다(거부권이라 틀려도 예전
+# 판정 '아웃'으로 돌아갈 뿐이다). 다른 말에 섞이는 낱말은 뺀다: '쳤'(놓쳤), '내야'(내야 합니다),
+# '송구'(삼진 뒤 도루 저지 송구). '잡아냅'은 삼진에도 써서(삼진을 잡아냅니다) 넣지 않는다(독립 리뷰)
+BATTED_WORDS = ("타구", "땅볼", "뜬공", "뜬 공", "플라이", "라인드라이브", "직선타", "외야", "번트",
+                "때렸")
+# 삼진 뒤 클로즈업 컷은 대개 투구 2.5초 안이다 — v7 27세트 실측: 삼진 뒤 클로즈업 163건 중 113건이
+# 2.5초 안, 클로즈업으로 잡힌 타구(아웃·출루·병살·홈런) 10건 중 6건은 2.5초 뒤
+QUICK_CLOSE_SEC = 2.5
 
 
 def _steal_said(cues: Sequence[Cue]) -> Optional[Cue]:
@@ -2413,6 +2450,9 @@ def _check_play(j: Judgment, v: Judgment, said: set[str]) -> Judgment:
     inferred_bb = bool(v.detail.get("inferred")) and v.code in ("walk", "hbp")
     # same_count 보크 모양에서 슬라이딩만으로 낸 영상 더블스틸이 해설 '보크'와 만나면 보크 정제 허용
     same_cnt_ds = bool(v.detail.get("same_count_double")) and v.code == "steal"
+    # 2스트라이크를 못 본 채 스윙·클로즈업으로만 추정한 삼진(inferred)은 해설까지 넣은 판정이 타구
+    # 말로 그 추정을 접었으면(일반 아웃) 해설 쪽을 따른다 — 번트는 스윙·클로즈업으로 잡힌다
+    inferred_k = bool(v.detail.get("inferred")) and v.code == "strikeout"
     if v.code in GENERIC_CODES or v.confidence < MIN_CONFIDENCE:
         if v.code == j.code:
             j.detail["check"] = CHECK_VIDEO_ONLY
@@ -2425,6 +2465,9 @@ def _check_play(j: Judgment, v: Judgment, said: set[str]) -> Judgment:
             j.detail["check"] = CHECK_VIDEO_ONLY
         else:
             j.detail.update(check=CHECK_REFINED, video_code=v.code)
+    elif inferred_k and j.code in GENERIC_CODES and _same_transition_shape(v, j):
+        j.detail.update(check=CHECK_REFINED, video_code=v.code)
+        j.evidence.append("해설이 타구를 말해 영상의 삼진 추정을 접음")
     elif inferred_bb and j.code != v.code and (
             (j.code in ("walk", "hbp") and _agrees(j.code, said))
             or (j.code == "reach" and not said)):

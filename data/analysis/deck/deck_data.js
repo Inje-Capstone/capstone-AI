@@ -269,16 +269,16 @@ window.DECK = {
   }
  ],
  "cells": {
-  "source": "score_main_20261206.json",
+  "source": "score_stage3_20261206.json",
   "scored": 1199,
   "quiet": 311,
-  "correct": 1140,
-  "wrong": 44,
+  "correct": 1143,
+  "wrong": 41,
   "missed": 15,
   "false_pos": 12,
   "modes": {
-   "full": 1140,
-   "no_asr": 1051,
+   "full": 1143,
+   "no_asr": 1057,
    "no_pose": 969,
    "sb_only": 889
   },
@@ -297,9 +297,9 @@ window.DECK = {
    },
    {
     "label": "삼진",
-    "ok": 201,
+    "ok": 204,
     "total": 217,
-    "pct": 92.63
+    "pct": 94.01
    },
    {
     "label": "볼넷",
@@ -442,6 +442,13 @@ window.DECK = {
     "pct": 97.37
    },
    {
+    "label": "PO 3차전",
+    "code": "PO3",
+    "ok": 28,
+    "total": 29,
+    "pct": 96.55
+   },
+   {
     "label": "’25 PO 4차전",
     "code": "PO425",
     "ok": 43,
@@ -477,11 +484,11 @@ window.DECK = {
     "pct": 94.44
    },
    {
-    "label": "PO 3차전",
-    "code": "PO3",
-    "ok": 27,
-    "total": 29,
-    "pct": 93.1
+    "label": "’25 준PO 1차전",
+    "code": "SPO125",
+    "ok": 44,
+    "total": 47,
+    "pct": 93.62
    },
    {
     "label": "’25 PO 2차전",
@@ -489,6 +496,13 @@ window.DECK = {
     "ok": 40,
     "total": 43,
     "pct": 93.02
+   },
+   {
+    "label": "’25 준PO 4차전",
+    "code": "SPO25",
+    "ok": 25,
+    "total": 27,
+    "pct": 92.59
    },
    {
     "label": "PO 4차전",
@@ -510,20 +524,6 @@ window.DECK = {
     "ok": 46,
     "total": 50,
     "pct": 92.0
-   },
-   {
-    "label": "’25 준PO 1차전",
-    "code": "SPO125",
-    "ok": 43,
-    "total": 47,
-    "pct": 91.49
-   },
-   {
-    "label": "’25 준PO 4차전",
-    "code": "SPO25",
-    "ok": 24,
-    "total": 27,
-    "pct": 88.89
    },
    {
     "label": "’25 와일드카드 2차전",
@@ -551,7 +551,7 @@ window.DECK = {
    [
     "삼진",
     "아웃",
-    11
+    8
    ],
    [
     "출루(안타 등)",
@@ -583,23 +583,23 @@ window.DECK = {
    {
     "mode": "no_asr",
     "label": "해설 빼기",
-    "only_full": 89,
+    "only_full": 86,
     "only_other": 0,
-    "p": 3.2311742677852644e-27
+    "p": 2.5849394142282115e-26
    },
    {
     "mode": "no_pose",
     "label": "관절 빼기",
-    "only_full": 175,
+    "only_full": 178,
     "only_other": 4,
-    "p": 1.104418639315385e-46
+    "p": 1.475682890876291e-47
    },
    {
     "mode": "sb_only",
     "label": "점수판만",
-    "only_full": 254,
+    "only_full": 257,
     "only_other": 3,
-    "p": 2.4434432599288484e-71
+    "p": 3.1625120283431857e-72
    }
   ]
  },
